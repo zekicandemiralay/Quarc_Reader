@@ -39,6 +39,7 @@ async function main() {
     pdfPath: writePdf('test.pdf', await makeTestPdf()),
     bigPdfPath: writePdf('test-big.pdf', await makeTestPdf({ junkBytes: 6 * 1024 * 1024 })),
     linksPdfPath: writePdf('test-links.pdf', await makeTestPdf({ links: true })),
+    commentsPdfPath: writePdf('test-comments.pdf', await makeTestPdf({ comments: true })),
   };
 
   try {
@@ -61,6 +62,7 @@ async function main() {
       ['tools', scenarioTools],
       ['undo', scenarioUndo],
       ['links', scenarioLinks],
+      ['comments', scenarioComments],
       ['hand', scenarioHand],
       ['scrollbar', scenarioScrollbar],
       ['barcolours', scenarioScrollbarColours],
@@ -3022,6 +3024,210 @@ async function scenarioScrollbarColours(browser, state) {
     }
     await ctx.close();
   }
+}
+
+// Pixels of the comment markers (their blue) on the highlight layer, and of the PDF's own yellow highlight on the page.
+const countPixels = (page, selector, test) =>
+  page.evaluate(
+    (sel, src) => {
+      const ok = new Function('r', 'g', 'b', 'a', `return (${src});`);
+      const canvases = [...document.querySelectorAll(sel)];
+      let n = 0;
+      for (const canvas of canvases) {
+        if (canvas.closest('.excalidraw') || !canvas.width) continue;
+        const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < d.length; i += 4) if (ok(d[i], d[i + 1], d[i + 2], d[i + 3])) n++;
+      }
+      return n;
+    },
+    selector,
+    test
+  );
+const bluePixels = (page) => countPixels(page, '.quarc-canvas-page canvas', 'a > 200 && Math.abs(r - 37) < 14 && Math.abs(g - 99) < 14 && Math.abs(b - 235) < 14');
+const pdfYellow = (page) =>
+  page.evaluate(() => {
+    const canvas = document.querySelector('.quarc-canvas-page canvas'); // the paper
+    const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 230 && d[i + 1] > 200 && d[i + 2] < 130) n++;
+    return n;
+  });
+
+async function scenarioComments(browser, state) {
+  section('Comments in the PDF: read, answer, resolve, edit, delete — and sticky notes of your own');
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { PDFDocument, PDFName, PDFDict } = await import('pdf-lib');
+  const downloads = mkdtempSync(join(tmpdir(), 'quarc-reader-dl-'));
+  const ctx = await browser.createBrowserContext();
+  const bsession = await browser.target().createCDPSession();
+  await bsession.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, browserContextId: ctx.id });
+  const page = await ctx.newPage();
+  await lightMode(page);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await login(page, 'nora');
+  await chooseOnImport(page, state.commentsPdfPath, 'device only');
+  await readerReady(page);
+  const box = await page.$eval('.quarc-canvas-page', (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y };
+  });
+  const marks = async () => ((await dumpDb(page)).ann || []).flatMap((r) => JSON.parse(r.marks_json).filter((m) => !m.del));
+  const popText = () => page.$eval('[data-testid="comment-popover"]', (el) => el.innerText).catch(() => '');
+  const textOf = (sel) => page.$eval(sel, (el) => el.innerText).catch(() => '');
+  const settle = () => sleep(1500);
+
+  // where the highlighted line is (the text layer shows it while the highlighter is on)
+  await page.click('[data-testid="tool-highlighter"]');
+  await waitUntil(() => spanRect(page, 'Call me Ishmael'), { label: 'text geometry' });
+  await sleep(600);
+  const line = await spanRect(page, 'Call me Ishmael');
+  await page.click('[data-testid="tool-pen"]');
+  await sleep(600);
+  const onLine = { x: line.x + line.w * 0.4, y: line.y + line.h / 2 };
+
+  // ----- reading -----
+  await waitUntil(async () => (await bluePixels(page)) > 40, { label: 'the comment markers' });
+  check('the comments of the PDF are marked on the page', true);
+  check('...and its own highlight is drawn', (await pdfYellow(page)) > 500);
+  await shot(page, '99-comments');
+  await page.mouse.click(onLine.x, onLine.y);
+  await page.waitForSelector('[data-testid="comment-popover"]', { timeout: 5000 });
+  const meta = await textOf('[data-testid="comment-meta"]');
+  check('a tap on the commented words opens the comment with its author', /Ann/.test(meta) && /Check this opening/.test(await popText()), `${meta} | ${await popText()}`);
+  check('...and its replies', /Bob/.test(await popText()) && /Looks right to me/.test(await popText()), await popText());
+  await settle();
+  check('...without leaving a pen dot', ((await dumpDb(page)).ann || []).every((r) => JSON.parse(r.ink_json).elements.length === 0));
+  await shot(page, '99-comment-popover');
+
+  // ----- answering, resolving, editing -----
+  await page.type('[data-testid="comment-reply-box"]', 'I agree');
+  await page.click('[data-testid="comment-send"]');
+  await settle();
+  check('a reply is added under it', /I agree/.test(await popText()) && (await page.$$('[data-testid="comment-reply"]')).length === 2, await popText());
+  let stored = await marks();
+  const reply = stored.find((m) => m.type === 'reply');
+  check('...and stored with my name', !!reply && reply.text === 'I agree' && reply.author === 'nora', JSON.stringify(stored));
+  const blueOpen = await bluePixels(page);
+  await page.click('[data-testid="comment-resolve"]');
+  await settle();
+  check('"Resolve" marks it resolved', /Resolved/.test(await textOf('[data-testid="comment-status"]')) && (await marks()).some((m) => m.type === 'pdf' && m.status === 'Completed'));
+  check('...and its marker is no longer blue', (await bluePixels(page)) < blueOpen - 20, `${blueOpen} -> ${await bluePixels(page)}`);
+  await page.click('[data-testid="comment-edit"]');
+  await page.waitForSelector('[data-testid="comment-edit-box"]');
+  await page.click('[data-testid="comment-edit-box"]', { clickCount: 3 });
+  await page.keyboard.down('Control');
+  await page.keyboard.press('KeyA');
+  await page.keyboard.up('Control');
+  await page.type('[data-testid="comment-edit-box"]', 'Edited words');
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="comment-popover"] button')].find((b) => b.innerText.trim() === 'Save')?.click());
+  await settle();
+  check('"Edit" changes its words', (await textOf('[data-testid="comment-text"]')) === 'Edited words', await textOf('[data-testid="comment-text"]'));
+  await page.evaluate(() => document.querySelector('[data-testid="comment-popover"] button[title="Close"]').click());
+
+  // ----- the list -----
+  await page.click('button[aria-label="Notes and highlights"]');
+  await waitUntil(async () => (await page.$$('[data-testid="pdf-comment-item"]')).length === 2, { label: 'the comments in the list' });
+  const listed = await textOf('[data-testid="pdf-comments"]');
+  check('the notes panel lists the comments of the PDF', /Edited words/.test(listed) && /A sticky note in the margin/.test(listed) && /Page 1/.test(listed), listed);
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="pdf-comment-item"]')].find((b) => /margin/.test(b.innerText))?.click());
+  await page.waitForSelector('[data-testid="comment-popover"]');
+  check('choosing one shows it on its page', /A sticky note in the margin/.test(await popText()) && /Cem/.test(await popText()), await popText());
+  await page.click('aside button[aria-label="Close"]');
+
+  // ----- deleting, and undo -----
+  await page.click('[data-testid="comment-delete"]');
+  await settle();
+  check('"Delete" removes the comment', (await page.$('[data-testid="comment-popover"]')) === null && (await marks()).some((m) => m.type === 'pdf' && m.removed));
+  await page.keyboard.down('Control');
+  await page.keyboard.press('KeyZ');
+  await page.keyboard.up('Control');
+  await settle();
+  check('...and undo brings it back', !(await marks()).some((m) => m.type === 'pdf' && m.removed));
+  await page.keyboard.press('Home'); // choosing it from the list had scrolled to it
+  await sleep(1200);
+  const yellowBefore = await pdfYellow(page);
+  await page.mouse.click(onLine.x, onLine.y);
+  await page.waitForSelector('[data-testid="comment-delete"]');
+  await page.click('[data-testid="comment-delete"]');
+  await waitUntil(async () => (await pdfYellow(page)) < yellowBefore / 4, { timeout: 10000, label: 'the deleted highlight to disappear from the page' }).catch(() => {});
+  check('a deleted highlight is no longer drawn on the page', (await pdfYellow(page)) < yellowBefore / 4, `${yellowBefore} -> ${await pdfYellow(page)}`);
+  await page.keyboard.down('Control');
+  await page.keyboard.press('KeyZ');
+  await page.keyboard.up('Control');
+  await waitUntil(async () => (await pdfYellow(page)) > yellowBefore / 2, { timeout: 10000, label: 'the highlight to come back' }).catch(() => {});
+  check('...and undo draws it again', (await pdfYellow(page)) > yellowBefore / 2, `${await pdfYellow(page)}`);
+
+  // ----- sticky notes of my own -----
+  const spot = { x: box.x + 300, y: box.y + 640 };
+  await page.click('[data-testid="tool-comment"]');
+  await page.mouse.click(spot.x, spot.y);
+  await page.waitForSelector('[data-testid="mark-popover"] textarea', { timeout: 5000 });
+  await page.evaluate(() => document.querySelector('[data-testid="mark-popover"] button[title="Close"]').click());
+  await settle();
+  check('a note that nothing was typed into is not kept', !(await marks()).some((m) => m.type === 'nt'));
+  await page.click('[data-testid="tool-comment"]');
+  await page.mouse.click(spot.x, spot.y);
+  await page.waitForSelector('[data-testid="mark-popover"] textarea', { timeout: 5000 });
+  await page.type('[data-testid="mark-popover"] textarea', 'My own sticky note');
+  await page.mouse.click(box.x + 700, box.y + 760); // a tap elsewhere closes it
+  await settle();
+  stored = await marks();
+  const sticky = stored.find((m) => m.type === 'nt');
+  check('a sticky note is placed where I tap, with what I typed', !!sticky && sticky.note === 'My own sticky note' && sticky.author === 'nora', JSON.stringify(stored.filter((m) => m.type === 'nt')));
+  check('...and the tap that closed it drew nothing', ((await dumpDb(page)).ann || []).every((r) => JSON.parse(r.ink_json).elements.length === 0));
+  await shot(page, '99-sticky');
+  await page.mouse.click(spot.x, spot.y);
+  await page.waitForSelector('[data-testid="mark-popover"]', { timeout: 5000 });
+  check('tapping its icon opens it again', (await page.$eval('[data-testid="mark-popover"] textarea', (el) => el.value)) === 'My own sticky note');
+  await page.evaluate(() => document.querySelector('[data-testid="mark-popover"] button[title="Close"]').click());
+
+  // ----- it all stays -----
+  await page.reload({ waitUntil: 'networkidle0' });
+  await waitUntil(async () => (await paperStats(page))?.dark > 500, { label: 'the reader after a reload' });
+  await sleep(1500);
+  await page.mouse.click(onLine.x, onLine.y);
+  await page.waitForSelector('[data-testid="comment-popover"]', { timeout: 5000 });
+  const after = await popText();
+  check('after a reload the edit, the status and my reply are still there', /Edited words/.test(after) && /Resolved/.test(after) && /I agree/.test(after), after);
+  await page.evaluate(() => document.querySelector('[data-testid="comment-popover"] button[title="Close"]').click());
+  // delete the margin note for the copy below
+  await page.click('button[aria-label="Notes and highlights"]');
+  await waitUntil(async () => (await page.$$('[data-testid="pdf-comment-item"]')).length === 2, { label: 'the list again' });
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="pdf-comment-item"]')].find((b) => /margin/.test(b.innerText))?.click());
+  await page.waitForSelector('[data-testid="comment-delete"]');
+  await page.click('aside button[aria-label="Close"]');
+  await page.click('[data-testid="comment-delete"]');
+  await settle();
+
+  // ----- the saved copy, read as any PDF reader would -----
+  await menuClick(page, 'More', 'Save PDF');
+  await page.waitForSelector('div[class*="z-[1100]"] [role=dialog]');
+  await page.evaluate(() => [...document.querySelectorAll('div[class*="z-[1100]"] [role=dialog] button')].find((b) => /Save a copy/.test(b.innerText))?.click());
+  const file = await waitForDownload(downloads);
+  const out = await PDFDocument.load(readFileSync(file));
+  const entries = out
+    .getPage(0)
+    .node.Annots()
+    .asArray()
+    .map((ref) => out.context.lookup(ref, PDFDict))
+    .map((d) => ({
+      type: String(d.get(PDFName.of('Subtype'))),
+      contents: d.lookup(PDFName.of('Contents'))?.decodeText?.() || '',
+      reply: !!d.get(PDFName.of('IRT')),
+      state: d.lookup(PDFName.of('State'))?.decodeText?.() || '',
+    }));
+  const shown = JSON.stringify(entries);
+  check('the saved copy has the edited comment', entries.some((e) => e.type === '/Highlight' && e.contents === 'Edited words'), shown);
+  check('...my reply as an answer to it', entries.some((e) => e.reply && e.contents === 'I agree'), shown);
+  check('...and "resolved" as a review status', entries.some((e) => e.reply && e.state === 'Completed'), shown);
+  check('...the deleted note is gone', !entries.some((e) => e.contents === 'A sticky note in the margin'), shown);
+  check('...and my sticky note is a real PDF note', entries.some((e) => e.type === '/Text' && !e.reply && e.contents === 'My own sticky note'), shown);
+
+  check('no page errors', errors.length === 0, errors.join('\n'));
+  await ctx.close();
 }
 
 async function cardMenu(page, title, itemRe) {

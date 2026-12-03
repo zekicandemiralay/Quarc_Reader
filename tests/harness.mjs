@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { randomBytes } from 'node:crypto';
-import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, PDFHexString, StandardFonts, rgb } from 'pdf-lib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(here, '..');
@@ -114,7 +114,9 @@ export const PDF_LINES = [
 ];
 
 // `links: true` puts three clickable lines on page 1: a web address, a jump to page 3, and a script (which must not work).
-export async function makeTestPdf({ pages = 3, title = 'Moby Dick (test)', author = 'H. Melville', junkBytes = 0, links = false } = {}) {
+// `comments: true` puts comments on page 1 as Acrobat writes them: a commented highlight by Ann with a reply by Bob, and a
+// sticky note by Cem lower on the page.
+export async function makeTestPdf({ pages = 3, title = 'Moby Dick (test)', author = 'H. Melville', junkBytes = 0, links = false, comments = false } = {}) {
   const doc = await PDFDocument.create();
   doc.setTitle(title);
   doc.setAuthor(author);
@@ -139,6 +141,23 @@ export async function makeTestPdf({ pages = 3, title = 'Moby Dick (test)', autho
     addLink('Jump to chapter 3', 560, { Dest: [doc.getPage(2).ref, 'XYZ', 0, 842, null] });
     addLink('Run a script', 520, { A: ctx.obj({ S: 'URI', URI: PDFString.of('javascript:alert(1)') }) });
     first.node.set(PDFName.of('Annots'), ctx.obj(annots));
+  }
+  if (comments) {
+    const ctx = doc.context;
+    const annots = [];
+    const add = (dict) => {
+      const ref = ctx.register(ctx.obj(dict));
+      annots.push(ref);
+      return ref;
+    };
+    const w = font.widthOfTextAtSize(PDF_LINES[0], 13);
+    const highlight = add({
+      Type: 'Annot', Subtype: 'Highlight', Rect: [72, 697, 72 + w, 713], QuadPoints: [72, 713, 72 + w, 713, 72, 697, 72 + w, 697], C: [1, 0.9, 0.2], F: 4,
+      T: PDFString.of('Ann'), Contents: PDFHexString.fromText('Check this opening'), M: PDFString.of('D:20260105103000Z'),
+    });
+    add({ Type: 'Annot', Subtype: 'Text', Rect: [72, 697, 92, 717], IRT: highlight, RT: 'R', F: 28, T: PDFString.of('Bob'), Contents: PDFHexString.fromText('Looks right to me'), M: PDFString.of('D:20260106090000Z') });
+    add({ Type: 'Annot', Subtype: 'Text', Rect: [420, 500, 440, 520], Name: 'Comment', C: [0.4, 0.7, 1], F: 28, T: PDFString.of('Cem'), Contents: PDFHexString.fromText('A sticky note in the margin'), CreationDate: PDFString.of('D:20260108120000Z') });
+    doc.getPage(0).node.set(PDFName.of('Annots'), ctx.obj(annots));
   }
   // Ballast that no page refers to: makes the file big enough that a reader must stream it in ranges.
   if (junkBytes) doc.catalog.set(PDFName.of('QuarcBallast'), doc.context.register(doc.context.stream(randomBytes(junkBytes))));

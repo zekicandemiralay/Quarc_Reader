@@ -38,6 +38,7 @@ const DYNAMIC = {
   'library.empty.': ['all', 'reading', 'favorites', 'local', 'trash'],
   'library.filter.': ['all', 'reading', 'favorites', 'local', 'trash'],
   'library.importError.': ['password', 'invalid', 'engine'],
+  'comments.status.': ['Accepted', 'Rejected', 'Cancelled', 'Completed'],
   'library.sortBy.': ['recent', 'title', 'added'],
   'reader.error.': ['missing', 'not-ready', 'offline', 'password', 'invalid', 'invalid-local', 'signin', 'gone', 'server', 'network', 'engine', 'unknown'],
   'reader.tool.': ['select', 'hand', 'rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'text', 'image', 'eraser', 'cutRect', 'cutFree'],

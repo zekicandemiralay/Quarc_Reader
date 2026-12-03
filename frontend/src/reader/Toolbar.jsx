@@ -7,6 +7,7 @@ import {
   Redo2,
   Hand,
   Fingerprint,
+  MessageSquarePlus,
   Pointer,
   TextCursorInput,
   Shapes,
@@ -156,6 +157,8 @@ export default function Toolbar({
   onToggleShapeSnap,
   fingerDraws,
   onToggleFinger,
+  commentOn = false, // the sticky-note tool: the next tap places a note
+  onComment,
   showHand = false, // a mouse-driven screen: a Hand button (move the page) comes before the pen
   handOn = false,
   onHand,
@@ -234,6 +237,9 @@ export default function Toolbar({
       </DockButton>
       <DockButton active={textMode} onClick={onTextMode} title={t('reader.selectText')} testId="tool-text-select">
         <TextCursorInput size={18} />
+      </DockButton>
+      <DockButton active={commentOn} onClick={onComment} title={t('comments.add')} testId="tool-comment">
+        <MessageSquarePlus size={18} />
       </DockButton>
       <DockButton onClick={onSnip} title={t('snip.title')} testId="tool-snip">
         <Crop size={18} />

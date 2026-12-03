@@ -22,6 +22,7 @@ import {
   CloudOff,
   Quote,
   Search,
+  MessageSquare,
 } from 'lucide-react';
 import { db } from '../../lib/db';
 import { on } from '../../lib/events';
@@ -37,7 +38,7 @@ import { toast } from '../../components/Toasts';
 import { askConfirm } from '../../components/ConfirmDialog';
 import ReaderCanvas from '../../reader/ReaderCanvas';
 import { buildPages, layoutItemsFor, NOTE_SIZES, NOTE_STYLES, PX_PER_PT } from '../../reader/geometry';
-import { activeMarks } from '../../reader/marks';
+import { shapeMarks } from '../../reader/marks';
 import ShareDialog from '../../components/ShareDialog';
 import ExportDialog from '../../components/ExportDialog';
 import SyncModeDialog from '../../components/SyncModeDialog';
@@ -317,11 +318,22 @@ function Reader({ id }) {
     const all = canvasRef.current?.marks();
     if (!all) return out;
     pages.forEach((p, i) => {
-      for (const m of activeMarks(all.get(p.key))) out.push({ pageKey: p.key, pageIndex: i, mark: m });
+      for (const m of shapeMarks(all.get(p.key))) out.push({ pageKey: p.key, pageIndex: i, mark: m });
     });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marksVersion, pages, panel]);
+
+  // The comments that are in the PDF itself (null while they are being read; every page is read the first time the list is opened).
+  const [fileComments, setFileComments] = useState(null);
+  useEffect(() => {
+    if (panel !== 'notes') return undefined;
+    let live = true;
+    canvasRef.current?.pdfComments().then((list) => live && setFileComments(list));
+    return () => {
+      live = false;
+    };
+  }, [panel, marksVersion, pages, pdf]);
 
   // ----- UI -------------------------------------------------------------------------------------------------
 
@@ -484,6 +496,33 @@ function Reader({ id }) {
                   })}
                 </section>
               )}
+              <section data-testid="pdf-comments" className="mb-4">
+                <h3 className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-widest text-neutral-400">{t('comments.inPdf')}</h3>
+                {fileComments === null && <p className="px-2 py-1 text-sm text-neutral-400">{t('comments.loading')}</p>}
+                {fileComments?.length === 0 && <p className="px-2 py-1 text-sm text-neutral-400">{t('comments.none')}</p>}
+                {fileComments?.map(({ pageKey, pageIndex, comment }) => (
+                  <button
+                    key={`${pageKey}:${comment.ref}`}
+                    data-testid="pdf-comment-item"
+                    className="mb-1.5 flex w-full items-start gap-2 rounded-2xl bg-neutral-50 px-3 py-2.5 text-left hover:bg-neutral-100 dark:bg-neutral-800/60 dark:hover:bg-neutral-800"
+                    onClick={() => {
+                      canvasRef.current?.revealComment(pageKey, comment);
+                      if (window.innerWidth < 640) setPanel(null);
+                    }}
+                  >
+                    <MessageSquare size={15} className={`mt-0.5 shrink-0 ${comment.status ? 'text-neutral-400' : 'text-blue-600'}`} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs text-neutral-500">{comment.author || t('comments.someone')}</span>
+                      <span className="line-clamp-3 text-sm">{comment.text || t('comments.noText')}</span>
+                      <span className="mt-1 flex flex-wrap gap-x-2 text-xs text-neutral-400">
+                        <span>{t('reader.pageN', { n: pageIndex + 1 })}</span>
+                        {comment.replies.length > 0 && <span>{t('comments.replies', { n: comment.replies.length })}</span>}
+                        {comment.status && <span>{t(`comments.status.${comment.status}`)}</span>}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </section>
               <section>
                 <h3 className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-widest text-neutral-400">{t('reader.highlights')}</h3>
                 {marksList.length === 0 && (
@@ -502,7 +541,7 @@ function Reader({ id }) {
                       }}
                     >
                       <span className="min-w-0 flex-1">
-                        <span className="line-clamp-3 font-serif text-[15px] leading-snug">{mark.text || t('reader.freehand')}</span>
+                        <span className="line-clamp-3 font-serif text-[15px] leading-snug">{mark.type === 'nt' ? t('comments.note') : mark.text || t('reader.freehand')}</span>
                         {mark.note && <span className="mt-1.5 block rounded-xl bg-accent-soft px-2.5 py-1.5 text-xs text-accent-dark dark:bg-accent/20 dark:text-accent-ring">{mark.note}</span>}
                         <span className="mt-1 block text-xs text-neutral-400">{t('reader.pageN', { n: pageIndex + 1 })}</span>
                       </span>

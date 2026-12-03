@@ -299,6 +299,33 @@
     "jumped": "Sayfa {{n}}",
     "back": "Geri"
   },
+  "comments": {
+    "add": "Yapışkan not: sayfaya dokunun",
+    "comment": "Yorum",
+    "note": "Not",
+    "someone": "Biri",
+    "noText": "(metin yok)",
+    "replyPlaceholder": "Yanıtla…",
+    "send": "Yanıtı gönder",
+    "resolve": "Çözüldü say",
+    "reopen": "Yeniden aç",
+    "edit": "Düzenle",
+    "edited": "burada düzenlendi",
+    "deleteReply": "Yanıtımı sil",
+    "removed": "Yorum kaldırıldı",
+    "readOnlyOne": "Bu yorum yalnızca okunabilir: dosya onu değiştirilemeyecek biçimde saklıyor.",
+    "typeToKeep": "Notun kalması için yazın",
+    "inPdf": "Bu PDF'teki yorumlar",
+    "loading": "Yorumlar okunuyor…",
+    "none": "Bu PDF'te yorum yok.",
+    "replies": "Yanıtlar: {{n}}",
+    "status": {
+      "Accepted": "Kabul edildi",
+      "Rejected": "Reddedildi",
+      "Cancelled": "İptal edildi",
+      "Completed": "Çözüldü"
+    }
+  },
   "find": {
     "title": "Belgede bul",
     "placeholder": "Belgede bul",

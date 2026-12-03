@@ -1,6 +1,8 @@
 import {
   PDFDocument,
   PDFName,
+  PDFDict,
+  PDFRef,
   PDFHexString,
   PDFString,
   pushGraphicsState,
@@ -24,7 +26,7 @@ import {
 } from 'pdf-lib';
 import { getStroke } from 'perfect-freehand';
 import { PX_PER_PT } from './geometry.js';
-import { activeMarks } from './marks.js';
+import { activeMarks, shapeMarks } from './marks.js';
 
 // Saving a PDF with the annotations in it.
 //
@@ -41,6 +43,9 @@ import { activeMarks } from './marks.js';
 //    appearance stream), and a note becomes a /Text annotation — so other
 //    readers (Librera, Acrobat, a browser) show them and can edit them.
 //  - Note pages become real pages.
+//  - Sticky notes become /Text annotations. What was done to the file's own comments is applied to the copy: a reply is a /Text
+//    annotation answering it (/IRT), "resolved" a review-state entry (/State Completed, /StateModel Review) as Acrobat writes it,
+//    an edited comment gets the new /Contents, and a deleted one is taken out together with its replies and popup.
 //
 // Coordinates: annotations are stored in page-local px (y down, 96 dpi); a
 // page's `convert(x, y)` maps one to PDF user space (points, y up), handling
@@ -253,7 +258,8 @@ export function noteConvert(heightPt) {
 // `transformFor`  (pdfIndex) => { convert(x, y) -> [ux, uy] } for a page of the original PDF
 // `rasterize`     optional ({ elements, files }) => Promise<{ png: Uint8Array, bounds: [x1, y1, x2, y2] } | null>
 //                 draws text/images that can't be vectors; bounds are in page-local px
-export async function exportAnnotatedPdf({ pdfBytes, pages, annotations, transformFor, rasterize, onProgress }) {
+// `author`        the name written on a status change (replies and sticky notes carry their own)
+export async function exportAnnotatedPdf({ pdfBytes, pages, annotations, transformFor, rasterize, onProgress, author = 'Quarc Reader' }) {
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
 
   // Put the note pages in; after this, page i of the document is pages[i].
@@ -349,16 +355,134 @@ export async function exportAnnotatedPdf({ pdfBytes, pages, annotations, transfo
       }
     }
 
-    // --- text marks as real PDF annotations ---
+    // --- the file's own comments, as they were left; then text marks and sticky notes as real PDF annotations ---
     const annots = page.node.Annots() || doc.context.obj([]);
-    for (const mark of activeMarks(data.marks)) {
-      for (const ref of markAnnotations(doc, mark, conv.convert)) annots.push(ref);
+    applyCommentActions(doc, annots, data.marks, author);
+    for (const mark of shapeMarks(data.marks)) {
+      const refs = mark.type === 'nt' ? stickyAnnotations(doc, mark, conv.convert) : markAnnotations(doc, mark, conv.convert);
+      for (const ref of refs) annots.push(ref);
     }
     if (annots.size() && !page.node.Annots()) page.node.set(PDFName.of('Annots'), annots);
     onProgress?.((i + 1) / pages.length);
   }
 
   return doc.save();
+}
+
+// ----- comments: the file's own (as acted on) and sticky notes ----------------------------------------
+
+// (written as alternatives: a bracket class with a colon in it is read by Tailwind's scanner as a style of its own)
+const pdfDate = (ms) => `D:${new Date(ms || Date.now()).toISOString().replace(/-|:|T/g, '').slice(0, 14)}Z`;
+
+// pdf.js writes a reference as "12R" (or "12R2" for generation 2).
+const refFrom = (s) => {
+  const m = /^(\d+)R(\d*)$/.exec(String(s || ''));
+  return m ? PDFRef.of(Number(m[1]), Number(m[2] || 0)) : null;
+};
+
+const dictOf = (doc, entry) => {
+  const value = entry instanceof PDFRef ? doc.context.lookup(entry) : entry;
+  return value instanceof PDFDict ? value : null;
+};
+
+function applyCommentActions(doc, annots, marks, author) {
+  const live = activeMarks(marks);
+  const records = live.filter((m) => m.type === 'pdf');
+  const replies = live.filter((m) => m.type === 'reply');
+  if (!records.length && !replies.length) return;
+
+  const removed = new Set(records.filter((r) => r.removed).flatMap((r) => (r.refs || [r.ref]).map(refFrom)).filter(Boolean));
+  if (removed.size) {
+    for (let i = annots.size() - 1; i >= 0; i--) {
+      const entry = annots.get(i);
+      const dict = dictOf(doc, entry);
+      const linked = [dict?.get(PDFName.of('Parent')), dict?.get(PDFName.of('IRT'))]; // popups and answers go with it
+      if ((entry instanceof PDFRef && removed.has(entry)) || linked.some((r) => r && removed.has(r))) annots.remove(i);
+    }
+  }
+
+  // An answer to a comment: placed where the comment is.
+  const answer = (parentRef, parent, extra) => {
+    const rect = parent.lookup(PDFName.of('Rect'));
+    const numbers = rect?.asArray?.().map((n) => n.asNumber()) || [0, 0, 20, 20];
+    annots.push(doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Text', Rect: numbers, IRT: parentRef, Open: false, ...extra })));
+  };
+  const target = (ref) => {
+    const parentRef = refFrom(ref);
+    const parent = parentRef && !removed.has(parentRef) ? dictOf(doc, parentRef) : null;
+    return parent ? { parentRef, parent } : null;
+  };
+
+  for (const record of records) {
+    const at = !record.removed && target(record.ref);
+    if (!at) continue;
+    if (record.text !== undefined) {
+      // the comment and, for a file this app saved itself, the sticky note that repeats it
+      for (const ref of [record.ref, ...(record.refs || [])]) {
+        const dict = dictOf(doc, refFrom(ref));
+        const isTwin = dict && ref !== record.ref && dict.get(PDFName.of('Subtype')) === PDFName.of('Text') && !dict.get(PDFName.of('IRT'));
+        if (ref !== record.ref && !isTwin) continue;
+        dict?.set(PDFName.of('Contents'), PDFHexString.fromText(record.text));
+        dict?.set(PDFName.of('M'), PDFString.of(pdfDate(record.u)));
+        dict?.delete(PDFName.of('RC')); // the rich-text copy would override the new words
+      }
+    }
+    if (record.status !== undefined) {
+      const by = record.author || author;
+      answer(at.parentRef, at.parent, {
+        State: PDFString.of(record.status),
+        StateModel: PDFString.of('Review'),
+        F: 30, // hidden: a status is not something to see on the page
+        T: PDFHexString.fromText(by),
+        Contents: PDFHexString.fromText(`${record.status} set by ${by}`),
+        M: PDFString.of(pdfDate(record.u)),
+      });
+    }
+  }
+
+  for (const reply of replies) {
+    const at = target(reply.ref);
+    if (!at) continue;
+    answer(at.parentRef, at.parent, {
+      RT: 'R',
+      F: 28,
+      Name: 'Comment',
+      T: PDFHexString.fromText(reply.author || author),
+      Contents: PDFHexString.fromText(reply.text || ''),
+      CreationDate: PDFString.of(pdfDate(reply.date)),
+      M: PDFString.of(pdfDate(reply.u)),
+    });
+  }
+}
+
+// A sticky note: a /Text annotation with an icon of its own (for viewers that draw only what a file brings).
+function stickyAnnotations(doc, mark, convert) {
+  const [x, y, w, h] = mark.rects[0];
+  const [ax, ay] = convert(x, y);
+  const [bx, by] = convert(x + w, y + h);
+  const rect = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+  const color = hexToRgb(mark.color, [1, 0.83, 0.23]);
+  const [x1, y1, x2, y2] = rect;
+  const W = x2 - x1;
+  const H = y2 - y1;
+  const lines = [0.32, 0.5, 0.68].map((f) => `${x1 + W * 0.22} ${y1 + H * f} m ${x1 + W * 0.78} ${y1 + H * f} l`).join(' ');
+  const body = `${color.join(' ')} rg 0.35 0.3 0.4 RG 0.8 w ${x1 + 0.5} ${y1 + 0.5} ${W - 1} ${H - 1} re B ${lines} S`;
+  const form = doc.context.stream(body, { Type: 'XObject', Subtype: 'Form', BBox: rect });
+  const dict = {
+    Type: 'Annot',
+    Subtype: 'Text',
+    Rect: rect,
+    Name: 'Comment',
+    C: color,
+    F: 28,
+    Open: false,
+    T: PDFHexString.fromText(mark.author || 'Quarc Reader'),
+    Contents: PDFHexString.fromText(mark.note || ''),
+    CreationDate: PDFString.of(pdfDate(mark.date)),
+    M: PDFString.of(pdfDate(mark.u)),
+    AP: doc.context.obj({ N: doc.context.register(form) }),
+  };
+  return [doc.context.register(doc.context.obj(dict))];
 }
 
 // ----- text marks -> annotations --------------------------------------------------------------------

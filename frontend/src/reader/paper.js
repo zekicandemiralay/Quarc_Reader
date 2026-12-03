@@ -1,5 +1,6 @@
 import { pageRect, visiblePages } from './geometry';
-import { activeMarks, markBounds } from './marks';
+import { shapeMarks, markBounds } from './marks';
+import { badgeRect } from './pdfComments';
 
 // The paper layer: sheets with a soft shadow, the PDF page bitmaps on them,
 // ruling on note pages. Everything is drawn in LIGHT colours; dark mode is a
@@ -135,7 +136,9 @@ function drawFinds(ctx, hits, ox, oy, zoom, dark) {
 // black. Dark mode: plain translucent colour over the inverted page.
 // `finds`: Map(page key -> { rects: [[x, y, w, h]], current: [[x, y, w, h]] | null }) — the hits of the
 // text being searched for (page-local px).
-export function drawMarks(canvas, view, rect, layout, marksByPage, { dark, hidden, selectedId, onlyIndex, finds }) {
+// `comments`: Map(page key -> the PDF's own comments, as acted on: see pdfComments.js); each gets a marker.
+// `draft`: { pageKey, mark } — a sticky note being typed, not stored yet.
+export function drawMarks(canvas, view, rect, layout, marksByPage, { dark, hidden, selectedId, onlyIndex, finds, comments, selectedRef = null, draft = null }) {
   const dpr = window.devicePixelRatio || 1;
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -144,20 +147,113 @@ export function drawMarks(canvas, view, rect, layout, marksByPage, { dark, hidde
   const { scrollX, scrollY, zoom } = view;
 
   for (const i of onlyIndex != null ? [onlyIndex] : visiblePages(layout, view, rect)) {
-    const marks = activeMarks(marksByPage.get(layout.pages[i].key));
-    const hits = finds?.get(layout.pages[i].key);
-    if (!marks.length && !hits) continue;
+    const key = layout.pages[i].key;
+    const marks = shapeMarks(marksByPage.get(key));
+    const hits = finds?.get(key);
+    const fileComments = comments?.get(key);
+    const drafted = draft?.pageKey === key ? draft.mark : null;
+    if (!marks.length && !hits && !fileComments?.length && !drafted) continue;
     const r = pageRect(layout, i);
     const ox = (r.x + scrollX) * zoom;
     const oy = (r.y + scrollY) * zoom;
     for (const m of marks) paintMark(ctx, m, ox, oy, zoom, { dark, selectedId });
+    if (drafted) paintMark(ctx, drafted, ox, oy, zoom, { dark, selectedId: drafted.id });
+    for (const c of fileComments || []) paintComment(ctx, c, ox, oy, zoom, { selected: c.ref === selectedRef });
     if (hits) drawFinds(ctx, hits, ox, oy, zoom, dark);
+  }
+}
+
+// A sticky note's icon: a small square of paper with lines on it.
+function drawStickyIcon(ctx, x, y, size, color) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = 'rgba(58,46,72,0.85)';
+  ctx.lineWidth = Math.max(1, size * 0.07);
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, size * 0.14);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  for (const f of [0.32, 0.52, 0.72]) {
+    ctx.moveTo(x + size * 0.22, y + size * f);
+    ctx.lineTo(x + size * (f > 0.6 ? 0.6 : 0.78), y + size * f);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+// The colours of a comment marker: blue while open, grey once dealt with.
+export const COMMENT_COLORS = { open: '#2563eb', done: '#8a8594' };
+
+// The marker of a comment that is in the PDF itself: a speech bubble at the end of what it is about (a check once resolved), and for
+// a sticky note the note's icon.
+export function paintComment(ctx, comment, ox, oy, zoom, { selected = false } = {}) {
+  const [bx, by, bw] = badgeRect(comment);
+  const size = Math.max(11, bw * zoom);
+  const x = ox + bx * zoom;
+  const y = oy + by * zoom;
+  const done = !!comment.status;
+  if (comment.subtype === 'Text') drawStickyIcon(ctx, x, y, size, done ? '#d6d3dc' : comment.color || '#74c0fc');
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  const s = comment.subtype === 'Text' ? size * 0.62 : size;
+  const px = comment.subtype === 'Text' ? x + size * 0.62 : x;
+  const py = comment.subtype === 'Text' ? y - s * 0.25 : y;
+  ctx.fillStyle = done ? COMMENT_COLORS.done : COMMENT_COLORS.open;
+  ctx.beginPath();
+  ctx.roundRect(px, py, s, s * 0.8, s * 0.2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(px + s * 0.2, py + s * 0.75);
+  ctx.lineTo(px + s * 0.2, py + s * 1.05);
+  ctx.lineTo(px + s * 0.48, py + s * 0.75);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1, s * 0.1);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (done) {
+    ctx.moveTo(px + s * 0.25, py + s * 0.4);
+    ctx.lineTo(px + s * 0.43, py + s * 0.57);
+    ctx.lineTo(px + s * 0.75, py + s * 0.23);
+  } else {
+    ctx.moveTo(px + s * 0.24, py + s * 0.28);
+    ctx.lineTo(px + s * 0.76, py + s * 0.28);
+    ctx.moveTo(px + s * 0.24, py + s * 0.52);
+    ctx.lineTo(px + s * 0.58, py + s * 0.52);
+  }
+  ctx.stroke();
+  ctx.restore();
+  if (selected) {
+    const [rx, ry, rw, rh] = comment.rects[0];
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = '#7c3aed';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(ox + rx * zoom - 2, oy + ry * zoom - 2, rw * zoom + 4, rh * zoom + 4);
+    ctx.restore();
   }
 }
 
 // One highlight / underline / strike-through (and the note marker on it), with the page's top-left corner at
 // (ox, oy) on the canvas and `zoom` canvas px per page-local px. Also used to draw a snipped region.
 export function paintMark(ctx, m, ox, oy, zoom, { dark = false, selectedId = null } = {}) {
+  if (m.type === 'nt') {
+    const [x, y, w] = m.rects[0];
+    drawStickyIcon(ctx, ox + x * zoom, oy + y * zoom, w * zoom, m.color || '#ffd43b');
+    if (m.id === selectedId) {
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = '#7c3aed';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(ox + x * zoom - 3, oy + y * zoom - 3, w * zoom + 6, w * zoom + 6);
+      ctx.restore();
+    }
+    return;
+  }
   ctx.save();
   ctx.fillStyle = m.color;
   ctx.strokeStyle = m.color;

@@ -30,7 +30,10 @@ import { bucketElements, signature, sceneFromRows, relayout } from './inkBuckets
 import { PdfRaster } from './pdfRaster';
 import { TextLayerManager } from './textLayers';
 import { drawPaper, drawMarks, DARK_FILTER, DESK } from './paper';
-import { newMark, mergeMarks, updateMark, deleteMark, hitMark, activeMarks, markChanges, restoreMarks } from './marks';
+import { newMark, newSticky, STICKY_SIZE, MARK_COLORS, mergeMarks, updateMark, deleteMark, hitMark, activeMarks, markChanges, restoreMarks } from './marks';
+import { CommentIndex, applyActions, visibleComments, withAction, newReply, removedRefs, hitComment, badgeRect, isFileRef } from './pdfComments';
+import CommentPopover from './CommentPopover';
+import useAuthStore from '../store/authStore';
 import { History } from './history';
 import { LinkIndex, hitLink, destPageIndex } from './pdfLinks';
 import { stackProgress, stackScrollY, bookProgress, bookPageAt, thumbBox, progressAt, dragTop } from './scrollbar';
@@ -169,7 +172,10 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   const [selectionTool, setSelectionTool] = useState(null);
   const [zoomPct, setZoomPct] = useState(100);
   const [selBar, setSelBar] = useState(null); // { anchor, items } while text is selected
-  const [markPop, setMarkPop] = useState(null); // { pageKey, mark, anchor }
+  const [markPop, setMarkPop] = useState(null); // { pageKey, mark, anchor, draft? }
+  const [commentPop, setCommentPop] = useState(null); // a comment of the PDF: { pageIndex, pageKey, ref, anchor }
+  const [commentTool, setCommentTool] = useState(false); // the next tap on a page places a sticky note
+  const [, setMarksTick] = useState(0); // re-renders the open popover when the marks change (they live in a ref)
   const [findOpen, setFindOpen] = useState(false); // the find-in-text bar (Ctrl+F)
   const findHitsRef = useRef(new Map()); // page key -> the hits to draw (see useFind)
   const findRef = useRef(null);
@@ -220,6 +226,11 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   selectionToolRef.current = selectionTool;
   const markPopRef = useRef(null);
   markPopRef.current = markPop;
+  const commentPopRef = useRef(null);
+  commentPopRef.current = commentPop;
+  const commentToolRef = useRef(false);
+  commentToolRef.current = commentTool;
+  const commentsRef = useRef(null); // CommentIndex: the comments that are in the PDF itself
 
   const drawing = useRef(null);
   const erasing = useRef(null);
@@ -299,7 +310,11 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
 
     const visible = visiblePages(L, view, rect);
     // Read the links of the pages on screen (once each), so that a tap on one is answered at once.
-    for (const i of visible) if (L.pages[i].kind === 'pdf') linksRef.current?.load(L.pages[i].pdfIndex);
+    for (const i of visible) {
+      if (L.pages[i].kind !== 'pdf') continue;
+      linksRef.current?.load(L.pages[i].pdfIndex);
+      commentsRef.current?.load(L.pages[i].pdfIndex); // redraws when a page turns out to have comments
+    }
     // Ask for bitmaps: the base of the visible pages and their neighbours at
     // once, the sharp detail only when the view has settled.
     if (raster) {
@@ -315,7 +330,16 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     const book = modeRef.current === 'book';
     const onlyIndex = book ? Math.min(bookPageRef.current, L.n - 1) : undefined;
     drawPaper(paperRef.current, view, rect, L, raster, { sepia: p.paper === 'sepia', dark: p.dark, onlyIndex });
-    drawMarks(marksCanvasRef.current, view, rect, L, marksRef.current, { dark: p.dark, hidden: false, selectedId: markPopRef.current?.mark.id, onlyIndex, finds: findHitsRef.current });
+    drawMarks(marksCanvasRef.current, view, rect, L, marksRef.current, {
+      dark: p.dark,
+      hidden: false,
+      selectedId: markPopRef.current?.mark.id,
+      onlyIndex,
+      finds: findHitsRef.current,
+      comments: commentsFor(L, visible),
+      selectedRef: commentPopRef.current?.ref,
+      draft: markPopRef.current?.draft ? markPopRef.current : null,
+    });
     clipInk(book && L.n ? pageRect(L, onlyIndex) : null, view, rect);
     textRef.current?.sync(L, view, rect, visible, { enabled: textNeededRef.current, interactive: textModeRef.current });
     drawSnip();
@@ -452,6 +476,9 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     const text = new TextLayerManager(textRootRef.current, pdf);
     text.onRendered = (i) => findRef.current?.onPageRendered(i);
     textRef.current = text;
+    // The comments that are in the file (read page by page); one that was deleted here is not drawn by pdf.js either.
+    commentsRef.current = new CommentIndex(pdf, { onLoad: () => scheduleSyncPaper() });
+    raster.setHidden(removedRefs(marksRef.current));
     const links = new LinkIndex(pdf);
     linksRef.current = links;
     hoverLink.current = null;
@@ -460,6 +487,8 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       raster.dispose();
       text.dispose();
       links.dispose();
+      commentsRef.current?.dispose();
+      commentsRef.current = null;
       rasterRef.current = null;
       textRef.current = null;
       linksRef.current = null;
@@ -637,9 +666,25 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     marksRef.current.set(pageKey, next);
     dirtyMarks.current.add(pageKey);
     scheduleSave();
+    rasterRef.current?.setHidden(removedRefs(marksRef.current)); // a deleted (or restored) comment of the PDF redraws its page
     scheduleSyncPaper();
     onMarksChange?.(pageKey, next);
+    setMarksTick((n) => n + 1);
   }
+
+  // The PDF's own comments of the visible pages, as acted on here (the ones deleted left out).
+  function commentsFor(L, indices) {
+    const out = new Map();
+    for (const i of indices) {
+      const page = L.pages[i];
+      const list = page.kind === 'pdf' ? commentsRef.current?.peek(page.pdfIndex) : null;
+      if (list?.length) out.set(page.key, visibleComments(list, marksRef.current.get(page.key)));
+    }
+    return out;
+  }
+
+  // Whose name goes on a reply or a sticky note.
+  const userName = () => useAuthStore.getState().user?.username || '';
 
   // ---------- Excalidraw wiring ----------
 
@@ -817,6 +862,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   // ---------- tools ----------
 
   function selectDrawMode(next) {
+    setCommentTool(false);
     setTextMode(false);
     clearTextSelection();
     updatePrefs({ tool: next });
@@ -826,6 +872,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
 
   // A colour that is picked is also remembered (newest first) for the "recent colours" of that tool.
   function changePen(patch) {
+    setCommentTool(false);
     setTextMode(false);
     const color = patch.color ? { penColor: patch.color, penColorHistory: pushRecent(useSettings.getState().penColorHistory, patch.color) } : {};
     updatePrefs({ tool: 'pen', ...color, ...(patch.size ? { penSize: patch.size } : {}) });
@@ -833,6 +880,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   }
 
   function changeHighlighter(patch) {
+    setCommentTool(false);
     setTextMode(false);
     const color = patch.color ? { hlColor: patch.color, hlColorHistory: pushRecent(useSettings.getState().hlColorHistory, patch.color) } : {};
     updatePrefs({ tool: 'highlighter', ...color, ...(patch.size ? { hlSize: patch.size } : {}) });
@@ -859,6 +907,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   // Select-text mode borrows the hand tool; leaving it gives back what was in hand (the pen, or the hand: it does not turn the pen on).
   const toolBeforeText = useRef('freedraw');
   function toggleTextMode() {
+    setCommentTool(false);
     setTextMode((on) => {
       const next = !on;
       if (next) {
@@ -1092,8 +1141,9 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       holdAnchor: null,
       holdTimer: null,
       sheet,
-      // Where and when it began, and the link there: a stroke that is only a tap on a link opens the link instead.
-      tap: { x: e.clientX, y: e.clientY, at: performance.now(), hit: linksOn() ? linkAt(e.clientX, e.clientY, linkPad(e)) : null },
+      // Where and when it began, and what is there to open: a stroke that is only a tap on a link, a comment or a sticky note
+      // opens it instead of writing.
+      tap: { x: e.clientX, y: e.clientY, at: performance.now(), hit: linksOn() ? tapTargetAt(e.clientX, e.clientY, linkPad(e)) : null },
     };
     d.points.push(localPoint(e, rect, d));
     drawing.current = d;
@@ -1449,6 +1499,18 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     }
   }
 
+  // An open note or comment is outlined on the page; Escape puts the sticky-note tool away.
+  useEffect(() => {
+    scheduleSyncPaper();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markPop, commentPop]);
+  useEffect(() => {
+    if (!commentTool) return undefined;
+    const onKey = (e) => e.key === 'Escape' && setCommentTool(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [commentTool]);
+
   // The bar is put right again whenever it appears or the document changes shape.
   useEffect(() => {
     const v = currentView();
@@ -1469,21 +1531,70 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     return isDrawToolRef.current || textModeRef.current || readingRef.current || !!p.readOnly;
   }
 
-  // The link under a screen point: { link, index } (index = its page in the layout), or null. Only pages whose links were read.
-  function linkAt(clientX, clientY, pad = 2) {
+  // The page under a screen point and where on it (page-local px), or null (the desk, or a page that is not shown).
+  function pageAt(clientX, clientY) {
     const rect = containerRef.current?.getBoundingClientRect();
     const v = currentView();
-    const links = linksRef.current;
-    if (!rect || !v || !links) return null;
+    if (!rect || !v) return null;
     const L = layoutRef.current;
     const x = (clientX - rect.left) / v.zoom - v.scrollX;
     const y = (clientY - rect.top) / v.zoom - v.scrollY;
     const index = pageUnder(L, x, y);
-    if (index < 0 || L.pages[index].kind !== 'pdf') return null;
-    if (modeRef.current === 'book' && index !== bookPageRef.current) return null; // only one page is shown there
+    if (index < 0 || (modeRef.current === 'book' && index !== bookPageRef.current)) return null; // book mode shows one page
     const r = pageRect(L, index);
-    const link = hitLink(links.peek(L.pages[index].pdfIndex), x - r.x, y - r.y, pad / v.zoom);
-    return link ? { link, index } : null;
+    return { index, x: x - r.x, y: y - r.y, zoom: v.zoom };
+  }
+
+  // The link under a screen point: { link, index } (index = its page in the layout), or null. Only pages whose links were read.
+  function linkAt(clientX, clientY, pad = 2) {
+    const at = pageAt(clientX, clientY);
+    const page = at && layoutRef.current.pages[at.index];
+    if (!page || page.kind !== 'pdf') return null;
+    const link = hitLink(linksRef.current?.peek(page.pdfIndex), at.x, at.y, pad / at.zoom);
+    return link ? { link, index: at.index } : null;
+  }
+
+  // What a plain tap at a screen point opens: a sticky note, a comment that is in the PDF, or a link.
+  function tapTargetAt(clientX, clientY, pad = 2) {
+    const at = pageAt(clientX, clientY);
+    if (!at) return null;
+    const page = layoutRef.current.pages[at.index];
+    const marks = marksRef.current.get(page.key);
+    const sticky = hitMark((marks || []).filter((m) => m.type === 'nt'), at.x, at.y, pad / at.zoom);
+    if (sticky) return { type: 'sticky', pageKey: page.key, mark: sticky };
+    if (page.kind === 'pdf') {
+      const comment = hitComment(visibleComments(commentsRef.current?.peek(page.pdfIndex), marks), at.x, at.y, pad / at.zoom);
+      if (comment) return { type: 'comment', pageIndex: page.pdfIndex, pageKey: page.key, ref: comment.ref };
+    }
+    const found = linkAt(clientX, clientY, pad);
+    return found ? { type: 'link', link: found.link } : null;
+  }
+
+  function openTarget(hit, point) {
+    if (hit.type === 'link') {
+      openLink(hit.link);
+      return;
+    }
+    const anchor = { x: point.clientX, y: point.clientY };
+    closePopovers();
+    if (hit.type === 'sticky') setMarkPop({ pageKey: hit.pageKey, mark: hit.mark, anchor });
+    else setCommentPop({ pageIndex: hit.pageIndex, pageKey: hit.pageKey, ref: hit.ref, anchor });
+  }
+
+  function closePopovers() {
+    finishMarksEdit();
+    setMarkPop(null);
+    setCommentPop(null);
+  }
+
+  // The sticky-note tool: a note where the page was tapped. It is stored once something has been typed into it.
+  function placeSticky(at, e) {
+    const page = layoutRef.current.pages[at.index];
+    const clamp = (v, max) => Math.min(Math.max(0, v), Math.max(0, max - STICKY_SIZE));
+    const mark = newSticky({ x: clamp(at.x - STICKY_SIZE / 2, page.w), y: clamp(at.y - STICKY_SIZE / 2, page.h), color: MARK_COLORS[0], author: userName() });
+    setCommentTool(false);
+    closePopovers();
+    setMarkPop({ pageKey: page.key, mark, anchor: { x: e.clientX, y: e.clientY }, draft: true });
   }
 
   const linkPad = (e) => (e.pointerType === 'touch' ? 6 : 2);
@@ -1519,12 +1630,12 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     destPageIndex(pdf, target.dest).then((pdfIndex) => go(layoutRef.current.pages.findIndex((p) => p.kind === 'pdf' && p.pdfIndex === pdfIndex)));
   }
 
-  // A tap at a pointer event's position: opens the link there, if there is one. True when it did.
+  // A tap at a pointer event's position: opens the sticky note, PDF comment or link there, if there is one. True when it did.
   function tapLink(e) {
     if (!linksOn()) return false;
-    const hit = linkAt(e.clientX, e.clientY, linkPad(e));
+    const hit = tapTargetAt(e.clientX, e.clientY, linkPad(e));
     if (!hit) return false;
-    openLink(hit.link);
+    openTarget(hit, e);
     return true;
   }
 
@@ -1775,6 +1886,24 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     stopInitialView();
     clearLinkHover();
 
+    // The sticky-note tool: this tap places a note (one), whatever is in hand.
+    if (commentToolRef.current && (e.pointerType === 'touch' || e.button === 0)) {
+      const at = pageAt(e.clientX, e.clientY);
+      consume(e);
+      if (at) placeSticky(at, e);
+      return;
+    }
+    // With a note or comment open, a tap elsewhere closes it; if the pen is in hand that tap writes nothing. (A tap on another
+    // note, comment or link opens that one.)
+    if ((markPopRef.current || commentPopRef.current) && !textModeRef.current) {
+      const other = linksOn() ? tapTargetAt(e.clientX, e.clientY, linkPad(e)) : null;
+      closePopovers();
+      if (!other && isDrawToolRef.current && (e.pointerType !== 'touch' || prefsRef.current.fingerDraws)) {
+        consume(e);
+        return;
+      }
+    }
+
     if (textModeRef.current) {
       // A second finger starts a pinch even over the text; one pointer is the text layer's.
       if (e.pointerType === 'touch') {
@@ -2014,8 +2143,8 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       const isTap = !!tap?.hit && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= TAP_MOVE_TOLERANCE && performance.now() - tap.at < LINK_TAP_MS;
       if (e.type === 'pointercancel') cancelStroke();
       else if (isTap) {
-        cancelStroke(); // not a mark of the pen: a tap on a link
-        openLink(tap.hit.link);
+        cancelStroke(); // not a mark of the pen: a tap on a link, a comment or a sticky note
+        openTarget(tap.hit, { clientX: tap.x, clientY: tap.y });
       } else endStroke();
       if (e.pointerType === 'touch') {
         touchPoints.current.delete(e.pointerId);
@@ -2036,7 +2165,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       return;
     }
     if (!touchPoints.current.has(e.pointerId)) {
-      if (textModeRef.current && e.pointerType !== 'touch') handleTextTap(e);
+      if (textModeRef.current && e.pointerType !== 'touch' && !e.target?.closest?.('[data-overlay], [role=dialog]')) handleTextTap(e);
       return;
     }
 
@@ -2102,14 +2231,15 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       const y = (e.clientY - rect.top) / v.zoom - v.scrollY;
       const i = pageUnder(L, x, y);
       if (i < 0) {
-        setMarkPop(null);
+        closePopovers();
         return;
       }
       const r = pageRect(L, i);
       const key = L.pages[i].key;
       const mark = hitMark(marksRef.current.get(key), x - r.x, y - r.y, 3);
-      setMarkPop(mark ? { pageKey: key, mark, anchor: { x: e.clientX, y: e.clientY } } : null);
-      if (!mark) tapLink(e); // a link on plain text opens (a highlight on it is opened first: it can be edited)
+      closePopovers();
+      if (mark) setMarkPop({ pageKey: key, mark, anchor: { x: e.clientX, y: e.clientY } });
+      else tapLink(e); // a comment or link on plain text opens (a highlight on it is opened first: it can be edited)
     }, 30);
   }
 
@@ -2336,6 +2466,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
 
   function startSnip() {
     if (snipOnRef.current) return;
+    setCommentTool(false);
     snipOnRef.current = true;
     setFindOpen(false);
     toolBeforeSnip.current = { textMode: textModeRef.current, tool: activeToolType };
@@ -2542,6 +2673,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
 
   // The dock's "Tools" flyout: any of Excalidraw's own tools (its toolbar is hidden)...
   function chooseTool(type) {
+    setCommentTool(false);
     setTextMode(false);
     clearTextSelection();
     setSelectionTool(null);
@@ -2550,6 +2682,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
 
   // ...or the cut selection (rectangle or free-form).
   function chooseCut(modeName) {
+    setCommentTool(false);
     setTextMode(false);
     clearTextSelection();
     setSelectionTool(modeName);
@@ -2696,7 +2829,36 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       }
       savedVersion.current = null;
       scheduleSave();
+      rasterRef.current?.setHidden(removedRefs(marksRef.current));
       scheduleSyncPaper();
+      setMarksTick((n) => n + 1);
+    },
+    // Every comment in the PDF itself (reads the pages that were not looked at yet), as acted on here, in page order.
+    async pdfComments() {
+      const L = layoutRef.current;
+      const out = [];
+      for (let i = 0; i < L.n; i++) {
+        const page = L.pages[i];
+        if (page.kind !== 'pdf' || !commentsRef.current) continue;
+        const list = await commentsRef.current.load(page.pdfIndex);
+        for (const comment of visibleComments(list, marksRef.current.get(page.key))) out.push({ pageIndex: i, pageKey: page.key, comment });
+      }
+      return out;
+    },
+    // Goes to a comment and opens it.
+    revealComment(pageKey, comment) {
+      const L = layoutRef.current;
+      const i = L.pages.findIndex((p) => p.key === pageKey);
+      if (i < 0) return;
+      revealOnPage(i, comment.rects[0]?.[1] || 0);
+      const v = currentView();
+      const box = containerRef.current?.getBoundingClientRect();
+      if (!v || !box) return;
+      const [bx, by] = badgeRect(comment);
+      const r = pageRect(L, i);
+      const anchor = { x: box.left + (r.x + bx + v.scrollX) * v.zoom, y: box.top + (r.y + by + v.scrollY) * v.zoom };
+      setMarkPop(null);
+      setCommentPop({ pageIndex: L.pages[i].pdfIndex, pageKey, ref: comment.ref, anchor });
     },
     // Highlights panel: edit / delete / reveal a mark.
     updateMark(pageKey, id, patch) {
@@ -2704,7 +2866,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     },
     removeMark(pageKey, id) {
       editMarks([{ pageKey, next: deleteMark(marksRef.current.get(pageKey) || [], id) }]);
-      setMarkPop(null);
+      closePopovers();
     },
     // Something done outside the canvas (a note page inserted, a bookmark added) that undo should take back: { undo, redo }.
     recordOp(op) {
@@ -2712,19 +2874,21 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       history.record(op);
     },
     revealMark(pageKey, mark) {
-      const L = layoutRef.current;
-      const i = L.pages.findIndex((p) => p.key === pageKey);
-      if (i < 0) return;
-      goToPage(i);
-      if (modeRef.current !== 'book') {
-        const v = currentView();
-        const rect = sizeRef.current;
-        const r = pageRect(L, i);
-        const y = r.y + (mark.rects[0]?.[1] || 0);
-        applyView({ zoom: v.zoom, ...clampView(v.scrollX, rect.height / 2 / v.zoom - y, v.zoom) });
-      }
+      const i = layoutRef.current.pages.findIndex((p) => p.key === pageKey);
+      if (i >= 0) revealOnPage(i, mark.rects[0]?.[1] || 0);
     },
   }));
+
+  // Goes to page i and (in scroll mode) puts its page-local height `localY` in the middle of the screen.
+  function revealOnPage(i, localY) {
+    const L = layoutRef.current;
+    goToPage(i);
+    if (modeRef.current === 'book') return;
+    const v = currentView();
+    const rect = sizeRef.current;
+    const y = pageRect(L, i).y + localY;
+    applyView({ zoom: v.zoom, ...clampView(v.scrollX, rect.height / 2 / v.zoom - y, v.zoom) });
+  }
 
   // ---------- render ----------
 
@@ -2738,7 +2902,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       <div
         ref={containerRef}
         className={`quarc-reader-surface quarc-canvas-page relative min-h-0 flex-1 overflow-hidden ${isDrawTool ? 'quarc-pen-active' : ''} ${textMode ? 'quarc-text-mode' : ''} ${chrome ? 'quarc-chrome' : ''}`}
-        style={{ backgroundColor: desk, cursor: selectionTool || snipOn ? 'crosshair' : undefined, marginTop: topInset }}
+        style={{ backgroundColor: desk, cursor: selectionTool || snipOn || commentTool ? 'crosshair' : undefined, marginTop: topInset }}
         onPointerDownCapture={handlePointerDownCapture}
         onPointerMoveCapture={handlePointerMoveCapture}
         onPointerUpCapture={handlePointerUpCapture}
@@ -2809,6 +2973,12 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
             textMode={textMode}
             onDrawMode={selectDrawMode}
             onTextMode={toggleTextMode}
+            commentOn={commentTool}
+            onComment={() => {
+              closePopovers();
+              if (textMode) toggleTextMode();
+              setCommentTool((on) => !on);
+            }}
             pen={{ color: penColor, size: penSize }}
             highlighter={{ color: hlColor, size: hlSize }}
             onPenChange={changePen}
@@ -2860,20 +3030,62 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
             onClose={clearTextSelection}
           />
         )}
+        {commentPop &&
+          (() => {
+            const base = commentsRef.current?.peek(commentPop.pageIndex)?.find((c) => c.ref === commentPop.ref);
+            if (!base) return null;
+            const marks = () => marksRef.current.get(commentPop.pageKey) || [];
+            const comment = applyActions(base, marks());
+            if (comment.removed) return null;
+            const store = (next) => editMarks([{ pageKey: commentPop.pageKey, next }]);
+            const act = (patch) => store(withAction(marks(), base, patch));
+            return (
+              <CommentPopover
+                key={commentPop.ref}
+                comment={comment}
+                anchor={commentPop.anchor}
+                container={containerRef.current}
+                readOnly={readOnly}
+                actionable={isFileRef(base.ref)}
+                onReply={(text) => store([...marks(), newReply(base, text, userName())])}
+                onDeleteReply={(replyId) => store(deleteMark(marks(), replyId))}
+                onStatus={(status) => act({ status, author: userName() })}
+                onEdit={(text) => act({ text })}
+                onDelete={() => {
+                  act({ removed: true });
+                  setCommentPop(null);
+                  toast(t('comments.removed'), { action: { label: t('canvas.undo'), onClick: () => undoRef.current.undo() } });
+                }}
+                onClose={() => setCommentPop(null)}
+              />
+            );
+          })()}
+
         {markPop && (
           <MarkPopover
+            key={markPop.mark.id}
             mark={markPop.mark}
             anchor={markPop.anchor}
             container={containerRef.current}
             readOnly={readOnly}
+            draft={!!markPop.draft}
             onChange={(patch) => {
+              if (markPop.draft) {
+                const mark = { ...markPop.mark, ...patch, u: Date.now() };
+                if (mark.note) {
+                  // now it has something to say: it is stored (one undo step)
+                  editMarks([{ pageKey: markPop.pageKey, next: [...(marksRef.current.get(markPop.pageKey) || []), mark] }], { coalesce: `edit:${mark.id}` });
+                  setMarkPop((p) => (p && p.mark.id === mark.id ? { ...p, mark, draft: false } : p));
+                } else setMarkPop((p) => (p && p.mark.id === mark.id ? { ...p, mark } : p));
+                return;
+              }
               const next = updateMark(marksRef.current.get(markPop.pageKey) || [], markPop.mark.id, patch);
               // typing a note is one step, not one per letter
               editMarks([{ pageKey: markPop.pageKey, next }], { coalesce: `edit:${markPop.mark.id}` });
               setMarkPop((p) => (p ? { ...p, mark: next.find((m) => m.id === p.mark.id) || p.mark } : p));
             }}
             onDelete={() => {
-              editMarks([{ pageKey: markPop.pageKey, next: deleteMark(marksRef.current.get(markPop.pageKey) || [], markPop.mark.id) }]);
+              if (!markPop.draft) editMarks([{ pageKey: markPop.pageKey, next: deleteMark(marksRef.current.get(markPop.pageKey) || [], markPop.mark.id) }]);
               setMarkPop(null);
             }}
             onClose={() => {

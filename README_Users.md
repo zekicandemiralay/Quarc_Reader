@@ -68,6 +68,13 @@ opens, where you left off.
   your server, searching reads all of it once.
 - **Scroll bar (on a computer):** a bar at the right edge, like in other PDF readers. Drag its thumb to go through the whole document
   — a tooltip shows the page you are on — or click the bar to jump to that place. In book mode it slides from page to page.
+- **Comments in a PDF:** comments made in Acrobat, a browser or another reader are marked with a blue speech bubble (a sticky note
+  keeps its icon). Tap one to read it with its replies; **reply**, mark it **resolved** (or reopen it), **edit** its words or
+  **delete** it — undo brings it back. All of them are listed under **Notes and highlights → Comments in this PDF**. Your PDF in the
+  library is not changed; **Save PDF** writes your replies, changes and notes into the copy, where other PDF readers see them (your
+  account name is the author).
+- **Sticky notes:** press the **note** button on the dock and tap anywhere on a page, then type. Tap the note's icon to read, recolour
+  or delete it. A note you leave empty is not kept.
 - **Links in the PDF:** tap a web link (or an email address) to open it, or a link inside the document (a table of contents, a
   footnote, "see page 12") to jump there — a **Back** button appears to return to where you were. A short tap is enough, whichever
   pen is in your hand; dragging the pen over a link still writes. Hover over a link with the mouse or pen and it is outlined.

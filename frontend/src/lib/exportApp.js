@@ -3,6 +3,7 @@ import { exportAnnotatedPdf } from '../reader/exportPdf';
 import { PX_PER_PT } from '../reader/geometry';
 import { pdfSource, loadAnnotations } from './library';
 import { openPdf, measurePages } from './pdf';
+import useAuthStore from '../store/authStore';
 
 // The browser half of "Save PDF": reads the document's file and annotations,
 // lets pdf.js say where each page's corners are (it knows about rotated pages
@@ -43,7 +44,8 @@ export async function buildAnnotatedPdf({ doc, pdf, pages, onProgress }) {
     const viewport = page.getViewport({ scale: PX_PER_PT });
     return { convert: (x, y) => viewport.convertToPdfPoint(x, y) };
   };
-  const out = await exportAnnotatedPdf({ pdfBytes, pages, annotations, transformFor, rasterize, onProgress });
+  const author = useAuthStore.getState().user?.username || undefined;
+  const out = await exportAnnotatedPdf({ pdfBytes, pages, annotations, transformFor, rasterize, onProgress, author });
   return new Blob([out], { type: 'application/pdf' });
 }
 

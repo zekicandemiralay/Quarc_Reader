@@ -299,6 +299,33 @@
     "jumped": "Page {{n}}",
     "back": "Back"
   },
+  "comments": {
+    "add": "Sticky note: tap a page",
+    "comment": "Comment",
+    "note": "Note",
+    "someone": "Someone",
+    "noText": "(no text)",
+    "replyPlaceholder": "Reply…",
+    "send": "Send reply",
+    "resolve": "Resolve",
+    "reopen": "Reopen",
+    "edit": "Edit",
+    "edited": "edited here",
+    "deleteReply": "Delete my reply",
+    "removed": "Comment removed",
+    "readOnlyOne": "This comment can only be read: the file stores it in a way that cannot be changed.",
+    "typeToKeep": "Type to keep the note",
+    "inPdf": "Comments in this PDF",
+    "loading": "Reading the comments…",
+    "none": "This PDF has no comments.",
+    "replies": "Replies: {{n}}",
+    "status": {
+      "Accepted": "Accepted",
+      "Rejected": "Rejected",
+      "Cancelled": "Cancelled",
+      "Completed": "Resolved"
+    }
+  },
   "find": {
     "title": "Find in document",
     "placeholder": "Find in document",

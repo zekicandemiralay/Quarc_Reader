@@ -21,6 +21,8 @@ const DETAIL_PIXELS = 7_000_000; // largest detail bitmap (tile or whole page)
 const POOL_PIXELS = 60_000_000; // everything kept, ~240 MB at 4 bytes per pixel
 const TILE_MARGIN = 0.18; // extra around the visible part, so a small pan reuses the tile
 
+const ENABLE_STORAGE = 3; // pdf.js AnnotationMode.ENABLE_STORAGE: draw annotations, honouring the document's annotation storage
+
 const pixelsOf = (c) => c.width * c.height;
 
 function newCanvas(w, h) {
@@ -39,6 +41,24 @@ export class PdfRaster {
     this.running = null; // { job, task }
     this.disposed = false;
     this.tick = 0;
+    this.hidden = new Set(); // annotation ids not to draw (comments deleted in this library)
+  }
+
+  // Comments that were deleted (or brought back): pdf.js is told not to draw them, and the pages are drawn again.
+  setHidden(ids) {
+    const next = new Set(ids);
+    if (next.size === this.hidden.size && [...next].every((id) => this.hidden.has(id))) return false;
+    const storage = this.pdf.annotationStorage;
+    for (const id of next) if (!this.hidden.has(id)) storage?.setValue(id, { noView: true });
+    for (const id of this.hidden) if (!next.has(id)) storage?.remove(id);
+    this.hidden = next;
+    this.queue = [];
+    this.running?.task?.cancel();
+    for (const e of this.entries.values()) {
+      if (e.base) e.base.scale = 0; // still shown until the new bitmap is there, but out of date: ask for it again
+      this.dropDetail(e);
+    }
+    return true;
   }
 
   entry(i) {
@@ -139,6 +159,7 @@ export class PdfRaster {
         viewport,
         transform: job.region ? [1, 0, 0, 1, -region.x * job.scale, -region.y * job.scale] : undefined,
         background: '#ffffff',
+        annotationMode: ENABLE_STORAGE,
       });
       this.running.task = task;
       await task.promise;

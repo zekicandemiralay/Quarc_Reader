@@ -1,7 +1,7 @@
 import { exportToCanvas, getCommonBounds } from '@excalidraw/excalidraw';
 import { PX_PER_PT } from './geometry';
 import { drawRuling, paintMark } from './paper';
-import { activeMarks } from './marks';
+import { shapeMarks } from './marks';
 
 // The picture of a region of a page, for "copy image" / "save image" of the snip tool.
 //
@@ -36,12 +36,13 @@ export async function renderRegion({ pdf, page, rect, scale, marks = [], ink = n
   if (page.kind === 'pdf') {
     const pdfPage = await pdf.getPage(page.pdfIndex + 1);
     const viewport = pdfPage.getViewport({ scale: scale * PX_PER_PT });
-    await pdfPage.render({ canvasContext: ctx, viewport, transform: [1, 0, 0, 1, -rect.x * scale, -rect.y * scale], background: '#ffffff' }).promise;
+    // ENABLE_STORAGE: comments deleted in this library (marked noView in the document's annotation storage) are not drawn.
+    await pdfPage.render({ canvasContext: ctx, viewport, transform: [1, 0, 0, 1, -rect.x * scale, -rect.y * scale], background: '#ffffff', annotationMode: 3 }).promise;
   } else {
     drawRuling(ctx, page.style, -rect.x * scale, -rect.y * scale, page.w * scale, page.h * scale, scale, { width: W, height: H });
   }
 
-  const live = activeMarks(marks);
+  const live = shapeMarks(marks);
   if (live.length) {
     const layer = canvasOf(W, H);
     const lctx = layer.getContext('2d');

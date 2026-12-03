@@ -17,6 +17,17 @@ export function newMark({ type = 'hl', color = MARK_COLORS[0], rects, text = '',
 
 export const activeMarks = (marks) => (marks || []).filter((m) => !m.del);
 
+// The marks that are things on the page (highlights, underlines, strike-throughs, sticky notes). The others are records of what was
+// done to the PDF's own comments (`pdf`, `reply`: see pdfComments.js) and are never drawn, listed or hit.
+export const shapeMarks = (marks) => activeMarks(marks).filter((m) => m.type !== 'pdf' && m.type !== 'reply');
+
+// A sticky note placed on a page by hand. `rects` is the note's icon, so hit-testing and the selection outline work like a highlight.
+export const STICKY_SIZE = 22; // page-local px
+export function newSticky({ x, y, color = MARK_COLORS[0], author = '', note = '' }) {
+  const now = Date.now();
+  return { id: crypto.randomUUID(), u: now, type: 'nt', color, rects: [[x, y, STICKY_SIZE, STICKY_SIZE]], text: '', note, author, date: now };
+}
+
 // Same rule as the server's mergeById: per id the newer `u` wins; on a tie the
 // existing (first) copy stays. Deleted items are kept 30 days so that devices
 // that were offline still learn about the deletion.
@@ -120,7 +131,7 @@ export function pointInRects(rects, x, y, pad = 0) {
 
 // The topmost (newest) mark under a page-local point, if any.
 export function hitMark(marks, x, y, pad = 2) {
-  const live = activeMarks(marks);
+  const live = shapeMarks(marks);
   for (let i = live.length - 1; i >= 0; i--) if (pointInRects(live[i].rects, x, y, pad)) return live[i];
   return null;
 }

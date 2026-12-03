@@ -133,6 +133,23 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   and carries the dark-mode invert filter, so reading its pixels lies).
   Gotcha for tests: the tooltip must not carry `tabular-nums`, or the harness's `indicator()` (first `span.tabular-nums` that looks
   like `n / m`) reads the tooltip instead of the page counter.
+- **Comments that are in the PDF, and sticky notes** (`reader/pdfComments.js` pure + `CommentIndex`, `CommentPopover.jsx`, `MarkPopover`
+  for `nt`; `ReaderCanvas`: `commentsFor`, `tapTargetAt`/`openTarget`, `placeSticky`, `pdfComments`/`revealComment` on the handle).
+  Reading: `getAnnotations({ intent: 'any' })` — `'display'` leaves out replies and status entries, which are flagged hidden.
+  `commentsOf` builds threads (IRT replies; `State`/`StateModel Review` = status, newest wins; `RT Group` members belong to the parent;
+  this app's own export writes a highlight note AND a sticky twin — folded into one). **The library PDF is never modified**: actions are
+  mark items, so they sync and undo like everything else — `{id:'pdf:<ref>', type:'pdf', ref, refs, status?, text?, removed?}` and
+  `{type:'reply', ref, text, author, date}`, both with `rects: []` (older app versions draw/hit nothing). `removed` is deliberately not
+  `del`: tombstones are purged after 30 days and the comment would come back. Anything that treats marks as things on the page must use
+  `shapeMarks` (not `activeMarks`). A deleted comment is also not drawn by pdf.js: `PdfRaster.setHidden` puts `noView` into
+  `pdf.annotationStorage` and renders with `AnnotationMode.ENABLE_STORAGE` (snip too). Sticky notes are marks of type `nt` (rects = the
+  icon), made by the dock's `tool-comment` (one tap = one note); a **draft is not stored until it has text** (so an empty one never
+  exists and typing is one undo step). Popovers carry `data-overlay`, commit on unmount (a tap on the page closes them without a blur;
+  `key` per mark), and with the pen in hand the tap that closes one writes nothing. Taps follow the link rules (`linksOn`). **Export**:
+  replies → `/Text` with `/IRT` + `/RT /R`; status → a hidden `/Text` with `/State` + `/StateModel Review`; edits set `/Contents` (and
+  drop `/RC`); removed → taken out with popups and replies; `nt` → `/Text` with an appearance. `T` = the signed-in user's name.
+  Not done: FreeText is only shown/commented (its words on the page are not edited), attachments and audio notes are ignored, editing
+  others' replies, filtering the list.
 - **Links inside the PDF** (`reader/pdfLinks.js` pure + `LinkIndex`, `lib/openExternal.js`; wired in `ReaderCanvas`: `linksOn`, `linkAt`,
   `openLink`, `tapLink`, `updateLinkHover`): the page is canvas-drawn, so a link only works because we ask pdf.js for the page's
   `getAnnotations()` (once per page, for the pages on screen, from `syncPaper`; `LinkIndex.peek` answers synchronously so a tap never
@@ -253,9 +270,9 @@ tests/      browser tests: real backend + production build + headless Chrome (te
 
 ```bash
 cd backend  && npm test                  # 27 API tests (temp SQLite + data dir)
-cd frontend && npm test                  # 197 unit tests (geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, start tool, scroll bar, caching rules, i18n, shapes; i18n lists run-time key families in DYNAMIC)
+cd frontend && npm test                  # 219 unit tests (geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, i18n, shapes; i18n lists run-time key families in DYNAMIC)
 cd frontend && npm run build && cd ../tests && npm install && npm test   # browser tests (screenshots -> $E2E_OUT)
-cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links hand scrollbar barcolours library big   (392 checks in all)
+cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours library big   (427 checks in all)
 cd frontend && npm run dev               # proxies /api/auth -> :3902 (quarc-auth), /api -> :3908
 ```
 
