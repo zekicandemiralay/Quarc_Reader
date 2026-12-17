@@ -19,7 +19,6 @@ import {
   SlidersHorizontal,
   X,
   FileDown,
-  CloudOff,
   Quote,
   Search,
   MessageSquare,
@@ -29,7 +28,7 @@ import { on } from '../../lib/events';
 import { openPdf } from '../../lib/pdf';
 import { describeOpenError } from '../../lib/pdfError';
 import useKeepAwake from '../../lib/useKeepAwake';
-import { pdfSource, loadAnnotations, savePageAnnotations, updateDoc, saveProgress, markOpened, cacheOffline, removeOfflineCopy } from '../../lib/library';
+import { pdfSource, loadAnnotations, savePageAnnotations, updateDoc, saveProgress, markOpened, cacheOffline, removeOfflineCopy, setBookmarkDeleted as setBookmarkDeletedIn } from '../../lib/library';
 import { useSyncStatus } from '../../lib/sync';
 import useAuthStore from '../../store/authStore';
 import useSettings, { resolvePaper } from '../../store/settingsStore';
@@ -43,14 +42,18 @@ import ShareDialog from '../../components/ShareDialog';
 import ExportDialog from '../../components/ExportDialog';
 import SyncModeDialog from '../../components/SyncModeDialog';
 import ReadingStyleDialog from '../../components/ReadingStyleDialog';
+import EpubReader from './EpubReader';
+import { IconButton, PrimaryButton, Choice, Centered, Spinner, OpenError } from './ui';
 
 const PROGRESS_DELAY_MS = 2500;
-// Errors where trying again can help (the server may be back, the upload may have finished).
-const RETRYABLE = ['offline', 'not-ready', 'network', 'server', 'gone', 'engine', 'unknown'];
 
-// One reader per document: opening another document starts from scratch (a fresh "how do you want to read?").
+// One reader per document: opening another document starts from scratch (a fresh "how do you want to read?"). A PDF and an EPUB
+// are read by different engines, so the kind of the document decides which screen it is.
 export default function ReaderRoute() {
   const { id } = useParams();
+  const kind = useLiveQuery(async () => (await db.docs.get(id))?.kind ?? 'pdf', [id]);
+  if (kind === undefined) return <Centered><Spinner /></Centered>;
+  if (kind === 'epub') return <EpubReader key={id} id={id} />;
   return <Reader key={id} id={id} />;
 }
 
@@ -259,19 +262,7 @@ function Reader({ id }) {
     if (touched) await updateDoc(id, { layout });
   }
 
-  async function setBookmarkDeleted(bookmarkId, deleted) {
-    const fresh = await db.docs.get(id);
-    if (!fresh) return;
-    let touched = false;
-    const bookmarks = (fresh.bookmarks || []).map((b) => {
-      if (b.id !== bookmarkId || !!b.del === deleted) return b;
-      touched = true;
-      const { del, ...rest } = b; // eslint-disable-line no-unused-vars
-      const u = Math.max(Date.now(), (b.u || 0) + 1);
-      return deleted ? { ...rest, del: true, u } : { ...rest, u };
-    });
-    if (touched) await updateDoc(id, { bookmarks });
-  }
+  const setBookmarkDeleted = (bookmarkId, deleted) => setBookmarkDeletedIn(id, bookmarkId, deleted);
 
   async function deleteNotePage() {
     const index = canvasRef.current?.currentIndex() ?? 0;
@@ -352,41 +343,7 @@ function Reader({ id }) {
   }
   if (!doc || (user && doc.owner && doc.owner !== user.id)) return <Centered>{doc ? <p>{t('reader.notYours')}</p> : <Spinner />}</Centered>;
 
-  if (status.phase === 'error') {
-    return (
-      <Centered>
-        <div className="flex h-20 w-20 items-center justify-center rounded-full bg-neutral-100 text-neutral-400 dark:bg-neutral-800">
-          <CloudOff size={36} />
-        </div>
-        <p data-testid="reader-error" className="max-w-sm text-center font-serif text-lg text-neutral-700 dark:text-neutral-200">{t(`reader.error.${status.code}`)}</p>
-        {status.detail && (
-          <p data-testid="reader-error-detail" className="max-w-sm select-text break-words text-center text-xs text-neutral-400">
-            {t('reader.errorDetails')}: {status.detail}
-          </p>
-        )}
-        <div className="flex flex-wrap justify-center gap-2">
-          <PrimaryButton onClick={() => navigate('/')}>{t('reader.backToLibrary')}</PrimaryButton>
-          {RETRYABLE.includes(status.code) && (
-            <button className="rounded-full border border-neutral-300 px-5 py-2 text-sm hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800" onClick={() => window.location.reload()}>
-              {t('common.retry')}
-            </button>
-          )}
-          {status.code === 'signin' && (
-            <button
-              data-testid="reader-signin"
-              className="rounded-full border border-neutral-300 px-5 py-2 text-sm hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
-              onClick={async () => {
-                await useAuthStore.getState().logout();
-                navigate('/login');
-              }}
-            >
-              {t('reader.error.signInAgain')}
-            </button>
-          )}
-        </div>
-      </Centered>
-    );
-  }
+  if (status.phase === 'error') return <OpenError status={status} />;
 
   const ready = status.phase === 'ready' && pdf && annotations;
   const asking = mode === null;
@@ -678,57 +635,4 @@ function Reader({ id }) {
       )}
     </div>
   );
-}
-
-function IconButton({ children, title, onClick, active }) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      onClick={onClick}
-      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
-        active ? 'bg-accent-soft text-accent-dark dark:bg-accent/25 dark:text-accent-ring' : 'text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-300 dark:hover:bg-neutral-700/60'
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function PrimaryButton({ children, onClick }) {
-  return (
-    <button type="button" onClick={onClick} className="rounded-full bg-accent px-5 py-2 text-sm font-medium text-white shadow-soft hover:bg-accent-dark">
-      {children}
-    </button>
-  );
-}
-
-function Choice({ options, value, onChange, cols }) {
-  const n = cols || options.length;
-  return (
-    <div className="grid gap-1.5 rounded-2xl bg-neutral-100 p-1 dark:bg-neutral-900/60" style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}>
-      {options.map(([key, label, Icon]) => (
-        <button
-          key={key}
-          type="button"
-          onClick={() => onChange(key)}
-          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-sm transition ${
-            value === key ? 'bg-surface font-medium text-accent-dark shadow-soft dark:bg-neutral-700 dark:text-accent-ring' : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300'
-          }`}
-        >
-          {Icon && <Icon size={15} />}
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function Centered({ children }) {
-  return <div className="flex h-full flex-col items-center justify-center gap-4 p-6">{children}</div>;
-}
-
-function Spinner() {
-  return <div className="h-9 w-9 animate-spin rounded-full border-[3px] border-neutral-200 border-t-accent dark:border-neutral-700" />;
 }

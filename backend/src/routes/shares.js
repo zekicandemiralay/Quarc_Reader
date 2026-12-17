@@ -127,6 +127,7 @@ publicRouter.get('/shares/:token', (req, res) => {
   const body = {
     title: doc.title,
     author: doc.author,
+    kind: doc.kind,
     page_count: doc.page_count,
     sizes: ds.parseJson(doc.sizes_json, []),
     include_annotations: !!share.include_annotations,
@@ -151,7 +152,7 @@ publicRouter.get('/shares/:token/file', (req, res) => {
   const doc = ds.getDoc(db, share.user_id, share.doc_id);
   if (!doc.file_sha256 || !fileStore.hasFile(db, share.user_id, doc.file_sha256)) return res.status(404).json({ error: 'not found' });
   res.sendFile(fileStore.filePath(share.user_id, doc.file_sha256), {
-    headers: { 'Content-Type': 'application/pdf', 'Cache-Control': 'private, no-store' },
+    headers: { 'Content-Type': fileStore.contentType(share.user_id, doc.file_sha256), 'Cache-Control': 'private, no-store' },
   });
 });
 

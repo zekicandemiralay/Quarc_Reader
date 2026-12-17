@@ -21,6 +21,14 @@
         "mimeType": "application/pdf",
         "role": "Viewer",
         "rank": "Alternate"
+      },
+      {
+        "ext": ["epub"],
+        "name": "EPUB book",
+        "description": "EPUB book",
+        "mimeType": "application/epub+zip",
+        "role": "Viewer",
+        "rank": "Alternate"
       }
     ],
     "icon": [

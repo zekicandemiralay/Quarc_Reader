@@ -4,7 +4,7 @@
 //  - Built assets (/assets/*, content-hashed): cache first, they never change.
 //  - Everything else from this origin: stale-while-revalidate.
 //  - API calls are never cached (the library lives in IndexedDB for offline use).
-//  - The share target (manifest `share_target`): a PDF shared to the installed app arrives as a POST to
+//  - The share target (manifest `share_target`): a PDF or EPUB shared to the installed app arrives as a POST to
 //    /share-target; it is kept in the INCOMING cache and the app (lib/openWith.js) picks it up from there.
 // v2: /assets/ is cached for good, and a response a misconfigured server had sent with the wrong type (pdf.js' worker as a
 // generic download) would have stayed broken; a new name drops every old cache when this worker takes over.
@@ -18,7 +18,7 @@ async function receiveShared(request) {
     let n = 0;
     for (const file of form.getAll('pdf')) {
       if (typeof file === 'string') continue;
-      const headers = { 'Content-Type': 'application/pdf', 'X-File-Name': encodeURIComponent(file.name || 'document.pdf') };
+      const headers = { 'Content-Type': file.type || 'application/pdf', 'X-File-Name': encodeURIComponent(file.name || 'document.pdf') };
       await cache.put(new Request(`/shared-file/${Date.now()}-${n++}`), new Response(file, { headers }));
     }
   } catch {

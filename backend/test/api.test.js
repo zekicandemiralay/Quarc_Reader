@@ -529,3 +529,56 @@ test('mergeScenes: higher version wins per element, deletions included', () => {
   assert.equal(merged.elements.find((e) => e.id === 'a').isDeleted, true);
   assert.equal(merged.elements.length, 3);
 });
+
+// ----- EPUB -------------------------------------------------------------------------------------
+
+// A ZIP is what an EPUB is: all the server does is keep it, and tell the client what it is.
+const zipBytes = (n, seed = 1) => Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(n - 4, `epub ${seed} `)]);
+
+test('an EPUB document keeps its kind and its reading position (a CFI); other kinds are dropped', async () => {
+  const cfi = 'epubcfi(/6/8!/4/2/16,/1:0,/1:42)';
+  await push([
+    { kind: 'doc', id: 'doc-epub', fields: { title: 'A book', kind: 'epub', page_count: 12, progress: { page: 3, offset: 0, pct: 0.25, cfi }, progress_at: '2026-01-01T00:00:00.000Z' } },
+    { kind: 'doc', id: 'doc-weird', fields: { title: 'Odd', kind: 'mobi', progress: { page: 1, pct: 0.5, cfi: 'x'.repeat(5000) } } },
+  ]);
+  const docs = (await pull()).body.docs;
+  const epub = docs.find((d) => d.id === 'doc-epub');
+  assert.equal(epub.kind, 'epub');
+  assert.deepEqual(epub.progress, { page: 3, offset: 0, pct: 0.25, cfi });
+  const weird = docs.find((d) => d.id === 'doc-weird');
+  assert.equal(weird.kind, 'pdf', 'a kind this server does not know is a PDF, as before');
+  assert.equal(weird.progress.cfi, undefined, 'a position that is absurdly long is not kept');
+});
+
+test('a section of an EPUB is a page of marks like any other: s<index> is accepted, other keys still are not', async () => {
+  const mark = { id: 'hl1', u: Date.now(), type: 'hl', color: '#ffd43b', cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:5)', text: 'Call me', rects: [] };
+  const ok = await push([{ kind: 'ann', doc_id: 'doc-epub', page_key: 's2', marks: [mark] }]);
+  assert.equal(ok.body.results[0].status, 'ok', JSON.stringify(ok.body));
+  const row = (await pull()).body.anns.find((a) => a.doc_id === 'doc-epub' && a.page_key === 's2');
+  assert.deepEqual(row.marks.map((m) => m.cfi), [mark.cfi]);
+  for (const bad of ['s', 's-1', 'sx', 's1234567', 'q2']) {
+    const r = await push([{ kind: 'ann', doc_id: 'doc-epub', page_key: bad, marks: [] }]);
+    assert.notEqual(r.body.results[0].status, 'ok', bad);
+  }
+});
+
+test('the server says what a stored file is: a PDF, an EPUB (ZIP), or just bytes — for the owner and for a share link', async () => {
+  const epub = zipBytes(6000, 1);
+  const { hash } = await upload(epub);
+  await push([{ kind: 'doc', id: 'doc-epub-file', fields: { title: 'Zip', kind: 'epub', file_sha256: hash, file_size: epub.length } }]);
+  const mine = await fetch(`${base}/api/files/${hash}`, { headers: { Cookie: `token=${tokenA}` } });
+  assert.equal(mine.headers.get('content-type'), 'application/epub+zip');
+  assert.equal(sha(Buffer.from(await mine.arrayBuffer())), hash);
+
+  const junk = Buffer.alloc(3000, 'plain bytes ');
+  const { hash: junkHash } = await upload(junk);
+  assert.equal((await fetch(`${base}/api/files/${junkHash}`, { headers: { Cookie: `token=${tokenA}` } })).headers.get('content-type'), 'application/octet-stream');
+
+  const share = await api('POST', '/api/shares', { doc_id: 'doc-epub-file', include_annotations: false });
+  assert.equal(share.status, 201, JSON.stringify(share.body));
+  const token = share.body.token;
+  const meta = await (await fetch(`${base}/api/public/shares/${token}`)).json();
+  assert.equal(meta.kind, 'epub');
+  const file = await fetch(`${base}/api/public/shares/${token}/file`);
+  assert.equal(file.headers.get('content-type'), 'application/epub+zip');
+});

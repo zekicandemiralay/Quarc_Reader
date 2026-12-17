@@ -13,6 +13,9 @@ import {
   section,
   summary,
   makeTestPdf,
+  makeTestEpub,
+  EPUB_TITLE,
+  EPUB_CHAPTERS,
   writePdf,
   login,
   dumpDb,
@@ -40,6 +43,8 @@ async function main() {
     bigPdfPath: writePdf('test-big.pdf', await makeTestPdf({ junkBytes: 6 * 1024 * 1024 })),
     linksPdfPath: writePdf('test-links.pdf', await makeTestPdf({ links: true })),
     commentsPdfPath: writePdf('test-comments.pdf', await makeTestPdf({ comments: true })),
+    epubPath: writePdf('test.epub', makeTestEpub()),
+    brokenEpubPath: writePdf('test-broken.epub', makeTestEpub({ broken: true })),
   };
 
   try {
@@ -66,6 +71,8 @@ async function main() {
       ['hand', scenarioHand],
       ['scrollbar', scenarioScrollbar],
       ['barcolours', scenarioScrollbarColours],
+      ['epub', scenarioEpub],
+      ['epubcloud', scenarioEpubCloud],
       ['library', scenarioLibrary],
       ['big', scenarioBig],
     ];
@@ -3243,6 +3250,396 @@ async function cardMenu(page, title, itemRe) {
 
 const cardTitles = (page) => page.$$eval('main p.line-clamp-2', (els) => els.map((e) => e.textContent.trim()).sort());
 const clickTab = (page, label) => page.evaluate((l) => [...document.querySelectorAll('nav button')].find((b) => b.innerText.startsWith(l))?.click(), label);
+
+// --------------------------------------------------------------------------------------------------
+// EPUB. The chapters are frames of their own (blob: pages inside the reader), so they are driven through puppeteer's frames.
+
+const sectionFrame = (page) => page.frames().find((f) => f.url().startsWith('blob:'));
+const frameText = async (page) => (await sectionFrame(page)?.evaluate(() => document.body?.innerText || '').catch(() => '')) || '';
+const frameHas = async (page, text) => (await frameText(page)).includes(text);
+
+async function epubReady(page, needle = 'Ishmael') {
+  await page.waitForFunction(() => location.pathname.startsWith('/read/'), { timeout: 30000 });
+  await page.waitForSelector('foliate-view', { timeout: 20000 });
+  await waitUntil(() => frameHas(page, needle), { timeout: 30000, label: `the chapter with "${needle}" to be shown` });
+  await sleep(500);
+}
+
+// Where `needle` is on screen (inside the chapter's frame), and — with `select` — selected as the person would with the mouse.
+const inChapter = (page, needle, select = false) =>
+  sectionFrame(page).evaluate(
+    (needle, select) => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const i = n.data.indexOf(needle);
+        if (i < 0) continue;
+        const range = document.createRange();
+        range.setStart(n, i);
+        range.setEnd(n, i + needle.length);
+        if (select) {
+          const sel = getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        const b = range.getBoundingClientRect();
+        const f = frameElement.getBoundingClientRect();
+        return { x: f.left + b.left, y: f.top + b.top, w: b.width, h: b.height };
+      }
+      return null;
+    },
+    needle,
+    select
+  );
+const selectInChapter = (page, needle) => inChapter(page, needle, true);
+const whereInChapter = (page, needle) => inChapter(page, needle, false);
+
+// The least-white pixel along the bottom edge of a rectangle (under the letters, where a highlight shows and the text does not).
+async function tintBelow(page, r) {
+  let best = [255, 255, 255];
+  for (let k = 1; k <= 8; k++) {
+    const px = await screenPixel(page, r.x + (r.w * k) / 9, r.y + r.h - 1);
+    if (px[2] < best[2]) best = px;
+  }
+  return best;
+}
+
+// The number of the first "Paragraph N" of chapter 2 that is on screen (in either mode: in book mode the chapter is a row of columns
+// that is moved sideways, so "on screen" is measured against the window).
+const firstVisibleParagraph = (page) =>
+  sectionFrame(page)
+    .evaluate(() => {
+      const f = frameElement.getBoundingClientRect();
+      for (const p of document.querySelectorAll('p')) {
+        const r = p.getBoundingClientRect();
+        const x = f.left + r.left;
+        if (r.bottom + f.top > 60 && x >= -2 && x < window.top.innerWidth) return Number((/^Paragraph (\d+)/.exec(p.textContent) || [])[1]) || null;
+      }
+      return null;
+    })
+    .catch(() => null);
+
+const epubMarks = async (page) => ((await dumpDb(page)).ann || []).flatMap((r) => JSON.parse(r.marks_json).map((m) => ({ ...m, page_key: r.page_key })));
+const epubDoc = async (page) => (await dumpDb(page)).docs?.[0];
+const ctrl = async (page, key, { shift = false } = {}) => {
+  await page.keyboard.down('Control');
+  if (shift) await page.keyboard.down('Shift');
+  await page.keyboard.press(key);
+  if (shift) await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+};
+const clickButtonText = (page, text) => page.evaluate((t) => [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === t)?.click(), text);
+
+async function scenarioEpub(browser, state) {
+  section('An EPUB on this device only: the same reader, a book that reflows');
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await lightMode(page);
+  const requests = [];
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('request', (r) => requests.push(r.url()));
+  page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()));
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  await login(page, 'edda'); // a user of its own: another scenario's synced PDF would be pulled in and be "the first document"
+
+  // a file that is a zip but not a book is refused, and leaves nothing behind
+  await chooseOnImport(page, state.brokenEpubPath, 'device only');
+  await waitUntil(() => page.evaluate(() => /could not be read as an EPUB/.test(document.body.innerText)), { timeout: 20000, label: 'the import error' });
+  check('a zip that is not a book is refused with a clear message', true);
+  check('...and no document was added', ((await dumpDb(page)).docs || []).length === 0);
+
+  await chooseOnImport(page, state.epubPath, 'device only');
+  await epubReady(page);
+  await shot(page, '60-epub-reader');
+  const d = await epubDoc(page);
+  check('the book is kept as an EPUB, on this device only', d.kind === 'epub' && d.sync === 'local', `${d.kind} ${d.sync}`);
+  check('title and author were read from the book', d.title === EPUB_TITLE && d.author === 'H. Melville', `${d.title} / ${d.author}`);
+  check('its chapters were counted, and it has no page sizes', d.page_count === 3 && JSON.stringify(d.sizes) === '[]', `${d.page_count} ${JSON.stringify(d.sizes)}`);
+  check('the cover came with it', typeof d.thumb === 'string' && d.thumb.startsWith('data:image/jpeg'));
+  check('the file is stored on the device', ((await dumpDb(page)).blobs || []).length === 1);
+  check('the chapter is shown: its words are on the screen', await frameHas(page, 'Call me Ishmael'));
+  check('the reader shows the title and where we are', /The Whale/.test(await page.$eval('[data-testid="epub-header"]', (el) => el.innerText)) && /\d+%/.test(await page.$eval('[data-testid="epub-position"]', (el) => el.innerText)));
+
+  // The book's own scripts must not run (this is the reason the page has a Content-Security-Policy).
+  const ran = await sectionFrame(page).evaluate(() => ({ inline: document.documentElement.getAttribute('data-script-ran'), ext: document.documentElement.getAttribute('data-ext-ran'), handler: document.documentElement.getAttribute('data-handler-ran') }));
+  check("the book's own scripts do not run (inline, external and event handlers)", !ran.inline && !ran.ext && !ran.handler, JSON.stringify(ran));
+  check('...the browser said so', consoleErrors.some((e) => /Content Security Policy/i.test(e)), consoleErrors.slice(0, 3).join(' | '));
+  const csp = await page.$eval('meta[http-equiv="Content-Security-Policy"]', (el) => el.content).catch(() => '');
+  check('the page carries a policy that allows only its own scripts', /script-src 'self'/.test(csp) && !/'unsafe-(inline|eval)'/.test(csp), csp);
+
+  // ----- moving through the book -----
+  await page.click('[data-testid="epub-next"]');
+  await waitUntil(() => frameHas(page, 'Carpet-Bag'), { label: 'the next chapter after "next" at the end of a chapter' });
+  check('"next" at the end of a chapter goes on to the next chapter', true);
+  const pos1 = await page.$eval('[data-testid="epub-position"]', (el) => el.innerText);
+  check('the position moves along with it', parseInt(pos1) > 0, pos1);
+
+  await page.click('[data-testid="epub-contents-btn"]');
+  await page.waitForSelector('[data-testid="epub-toc-item"]');
+  const toc = await page.$$eval('[data-testid="epub-toc-item"]', (els) => els.map((e) => e.innerText.trim()));
+  check('the table of contents lists the chapters', JSON.stringify(toc) === JSON.stringify(EPUB_CHAPTERS), JSON.stringify(toc));
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="epub-toc-item"]')][2].click());
+  await waitUntil(() => frameHas(page, 'quohog'), { label: 'chapter 3 after choosing it in the contents' });
+  check('choosing a chapter in the contents goes there', true);
+  await waitUntil(async () => (await page.$eval('[data-testid="epub-chapter"]', (el) => el.innerText)) === EPUB_CHAPTERS[2], { label: 'the chapter name in the bottom bar' }).catch(() => {});
+  check('the bottom bar names the chapter', (await page.$eval('[data-testid="epub-chapter"]', (el) => el.innerText)) === EPUB_CHAPTERS[2]);
+  await page.click('[data-testid="epub-contents-btn"]'); // close the panel
+
+  // the slider goes to a place in the whole book
+  await page.focus('[data-testid="epub-slider"]');
+  await page.keyboard.press('Home'); // a range input: Home = its minimum
+  await waitUntil(() => frameHas(page, 'Call me Ishmael'), { label: 'the start of the book after the slider was moved there' });
+  check('the slider moves through the whole book', true);
+
+  // links: a web address leaves the app, a link inside the book goes there
+  await page.evaluate(() => {
+    window.__opened = [];
+    window.open = (...args) => (window.__opened.push(args[0]), null);
+  });
+  const web = await whereInChapter(page, 'the whale site');
+  await page.mouse.click(web.x + 5, web.y + web.h / 2);
+  await sleep(500);
+  const opened = await page.evaluate(() => window.__opened);
+  check('a web link opens outside the app, with the right address', opened.includes('https://example.com/whale'), JSON.stringify(opened));
+  const inn = await whereInChapter(page, 'the inn');
+  await page.mouse.click(inn.x + 5, inn.y + inn.h / 2);
+  await waitUntil(() => frameHas(page, 'quohog'), { label: 'the linked chapter' });
+  check('a link inside the book goes to that place', true);
+
+  // ----- marks -----
+  const word = 'Chowder, clam or cod';
+  const pre = await whereInChapter(page, word);
+  const before = await tintBelow(page, pre);
+  const sel = await selectInChapter(page, word);
+  await page.waitForSelector('[data-selection-bar]', { timeout: 5000 });
+  check('selecting text offers the highlight bar', true);
+  await shot(page, '61-epub-selection');
+  await page.click('[data-selection-bar] button[aria-label="Highlight"]');
+  await waitUntil(async () => (await epubMarks(page)).length === 1, { label: 'the highlight to be stored' });
+  const m = (await epubMarks(page))[0];
+  check('a highlight is stored under the chapter, anchored by a CFI', m.page_key === 's2' && m.type === 'hl' && /^epubcfi\(/.test(m.cfi) && m.text.includes(word) && Array.isArray(m.rects) && m.rects.length === 0, JSON.stringify(m));
+  await sleep(600);
+  const after = await tintBelow(page, sel);
+  check('and it is painted over the words', after[2] < before[2] - 20, `${before} -> ${after}`);
+  await shot(page, '62-epub-highlight');
+
+  // tap it: its popover; write a note
+  await page.mouse.click(sel.x + 10, sel.y + sel.h / 2);
+  await page.waitForSelector('[data-testid="mark-popover"]', { timeout: 5000 });
+  check('tapping a highlight opens it', true);
+  await page.type('[data-testid="mark-popover"] textarea', 'a whale of a note');
+  await page.keyboard.press('Tab'); // leave the box: the note is kept
+  await waitUntil(async () => (await epubMarks(page))[0]?.note === 'a whale of a note', { label: 'the note to be stored' });
+  check('a note is kept on the highlight', true);
+  await page.click('[data-testid="mark-popover"] button[aria-label="#74c0fc"]');
+  await waitUntil(async () => (await epubMarks(page))[0]?.color === '#74c0fc', { label: 'the colour change' });
+  check('its colour can be changed', true);
+  await page.keyboard.press('Escape');
+
+  // underline and strike-through from the bar
+  await selectInChapter(page, 'The second paragraph');
+  await page.waitForSelector('[data-selection-bar]');
+  await page.click('[data-selection-bar] button[aria-label="Underline"]');
+  await waitUntil(async () => (await epubMarks(page)).length === 2, { label: 'the underline' });
+  check('an underline is another kind of mark', (await epubMarks(page)).some((x) => x.type === 'ul'));
+
+  // the same words marked again change the mark that is there (one drawing per place)
+  await selectInChapter(page, 'The second paragraph');
+  await page.waitForSelector('[data-selection-bar]');
+  await page.click('[data-selection-bar] button[aria-label="Strike through"]');
+  await waitUntil(async () => (await epubMarks(page)).find((x) => x.text.startsWith('The second'))?.type === 'st', { label: 'the underline turning into a strike-through' });
+  check('marking the same words again changes the mark instead of piling up', (await epubMarks(page)).filter((x) => !x.del).length === 2);
+
+  // undo and redo: one timeline, as in a PDF
+  await ctrl(page, 'z');
+  await waitUntil(async () => (await epubMarks(page)).find((x) => x.text.startsWith('The second'))?.type === 'ul', { label: 'undo' });
+  check('Ctrl+Z undoes the last change', true);
+  await ctrl(page, 'z', { shift: true });
+  await waitUntil(async () => (await epubMarks(page)).find((x) => x.text.startsWith('The second'))?.type === 'st', { label: 'redo' });
+  check('Ctrl+Shift+Z redoes it', true);
+  await ctrl(page, 'z');
+  await ctrl(page, 'z');
+  await waitUntil(async () => (await epubMarks(page)).filter((x) => !x.del).length === 1, { label: 'undoing the underline itself' });
+  check('undo takes a mark away again (as a deletion that can sync)', (await epubMarks(page)).some((x) => x.del));
+
+  // notes list
+  await page.click('[data-testid="epub-notes-btn"]');
+  await page.waitForSelector('[data-testid="epub-mark-item"]');
+  const item = await page.$eval('[data-testid="epub-mark-item"]', (el) => el.innerText);
+  check('the notes list shows the highlight and its note', item.includes('Chowder') && item.includes('a whale of a note'), item);
+  await page.click('[data-testid="epub-notes-btn"]');
+
+  // bookmark
+  await page.click('[data-testid="epub-bookmark-btn"]');
+  await waitUntil(async () => ((await epubDoc(page)).bookmarks || []).filter((b) => !b.del).length === 1, { label: 'the bookmark' });
+  const bm = (await epubDoc(page)).bookmarks[0];
+  check('a bookmark is a place in the text (a CFI)', /^epubcfi\(/.test(bm.cfi) && bm.fraction > 0.5, JSON.stringify(bm));
+  check('the bookmark button shows it', (await page.$eval('[data-testid="epub-bookmark-btn"]', (el) => el.getAttribute('aria-label'))) === 'Remove bookmark');
+  await page.click('[data-testid="epub-bookmark-btn"]');
+  await waitUntil(async () => ((await epubDoc(page)).bookmarks || []).filter((b) => !b.del).length === 0, { label: 'the bookmark removal' });
+  check('removing it is a deletion that can sync (a tombstone)', (await epubDoc(page)).bookmarks[0].del === true);
+  await page.click('[data-testid="epub-bookmark-btn"]');
+  await waitUntil(async () => ((await epubDoc(page)).bookmarks || []).filter((b) => !b.del).length === 1, { label: 'the bookmark again' });
+
+  // ----- search -----
+  await ctrl(page, 'f');
+  await page.waitForSelector('[data-testid="epub-search-input"]');
+  check('Ctrl+F opens the search in the book', true);
+  await page.type('[data-testid="epub-search-input"]', 'ishmael');
+  await page.keyboard.press('Enter');
+  await waitUntil(() => page.$('[data-testid="epub-search-result"]'), { label: 'a search result' });
+  const hits = await page.$$eval('[data-testid="epub-search-result"]', (els) => els.map((e) => e.innerText));
+  check('searching finds the word whatever its case', hits.length === 1 && /Ishmael/.test(hits[0]), JSON.stringify(hits));
+  await page.click('[data-testid="epub-search-result"]');
+  await waitUntil(() => frameHas(page, 'Call me Ishmael'), { label: 'the chapter of the hit' });
+  check('a result goes to its place in the book', true);
+  await page.keyboard.press('Escape');
+
+  // ----- how it looks -----
+  await page.click('[data-testid="epub-view-btn"]');
+  await page.waitForSelector('[data-testid="epub-font-larger"]');
+  const fontBefore = await sectionFrame(page).evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  await page.click('[data-testid="epub-font-larger"]');
+  await page.click('[data-testid="epub-font-larger"]');
+  await sleep(500);
+  const fontAfter = await sectionFrame(page).evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  check('larger text makes the text larger', fontAfter > fontBefore * 1.2 && (await page.$eval('[data-testid="epub-font-size"]', (el) => el.innerText)) === '130%', `${fontBefore} -> ${fontAfter}`);
+  await clickButtonText(page, 'Dark');
+  await sleep(500);
+  const bg = await sectionFrame(page).evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+  check('dark paper makes the page dark', bg === 'rgb(28, 26, 36)', bg);
+  await shot(page, '63-epub-dark-large');
+  await clickButtonText(page, 'Sepia');
+  await sleep(400);
+  const sepia = await sectionFrame(page).evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+  check('sepia paper is sepia', sepia === 'rgb(245, 235, 212)', sepia);
+  const kept = JSON.parse(await page.evaluate(() => localStorage.getItem('quarc_reader_settings')));
+  check('the text size is remembered in the settings', kept.epubFontSize === 130, String(kept.epubFontSize));
+  check('the paper is remembered for this book', (await epubDoc(page)).settings?.paper === 'sepia');
+
+  // book mode: one page at a time, turned with the keys
+  await clickButtonText(page, 'Book');
+  await sleep(600);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="epub-contents-btn"]');
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="epub-toc-item"]')][1].click());
+  await waitUntil(() => frameHas(page, 'Carpet-Bag'), { label: 'the long chapter' });
+  await page.click('[data-testid="epub-contents-btn"]');
+  const columns = await sectionFrame(page).evaluate(() => getComputedStyle(document.documentElement).columnWidth);
+  check('book mode lays the chapter out in pages (columns)', columns !== 'auto', columns);
+  const p0 = await page.$eval('[data-testid="epub-position"]', (el) => el.innerText);
+  await page.keyboard.press('ArrowRight');
+  await sleep(900);
+  const p1 = await page.$eval('[data-testid="epub-position"]', (el) => el.innerText);
+  check('the right arrow turns the page', parseInt(p1) > parseInt(p0), `${p0} -> ${p1}`);
+  await shot(page, '64-epub-book');
+  await page.keyboard.press('ArrowLeft');
+  await sleep(900);
+  const p2 = await page.$eval('[data-testid="epub-position"]', (el) => el.innerText);
+  check('the left arrow turns it back', parseInt(p2) < parseInt(p1), `${p1} -> ${p2}`);
+
+  // ----- it remembers: the place, the marks, the bookmark -----
+  await page.keyboard.press('ArrowRight');
+  await sleep(900);
+  const placeBefore = await firstVisibleParagraph(page);
+  check('book mode is on a page of the long chapter', placeBefore > 5, String(placeBefore));
+  await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Back to library')?.click());
+  await page.waitForFunction(() => location.pathname === '/', { timeout: 10000 });
+  await sleep(800);
+  const saved = await epubDoc(page);
+  check('the place is saved when leaving, as a CFI and a share of the book', /^epubcfi\(/.test(saved.progress?.cfi || '') && saved.progress.pct > 0.2 && saved.progress.page === 1, JSON.stringify(saved.progress));
+  await page.reload({ waitUntil: 'networkidle0' });
+  await page.waitForSelector('.cursor-pointer', { timeout: 15000 });
+  await shot(page, '66-epub-library');
+  check('the library shows it as an EPUB with its cover', (await page.$('[data-testid="epub-badge"]')) !== null && (await page.$('img[src^="data:image/jpeg"]')) !== null);
+  await page.evaluate(() => document.querySelector('.cursor-pointer')?.click());
+  await epubReady(page, 'Paragraph');
+  await waitUntil(async () => Math.abs(((await firstVisibleParagraph(page)) || 0) - placeBefore) <= 2, { timeout: 8000, label: 'the reader to come back to where it was left' }).catch(() => {});
+  const placeAfter = await firstVisibleParagraph(page);
+  check('after a reload it opens at the same words (here in the other reading style)', Math.abs((placeAfter || 0) - placeBefore) <= 2, `paragraph ${placeBefore} -> ${placeAfter}`);
+
+  // nothing here may have reached the server
+  const api = requests.filter((u) => /\/api\/(files|sync\/push|shares)/.test(u));
+  check('nothing about this book left the device', api.length === 0, api.join('\n'));
+  check('no outbox entries for a local-only book', ((await dumpDb(page)).outbox || []).length === 0);
+  const errs = pageErrors.filter((e) => !/401|Permissions policy violation: unload/.test(e));
+  check('no page errors', errs.length === 0, errs.join('\n'));
+  await ctx.close();
+}
+
+async function scenarioEpubCloud(browser, state) {
+  section('A synced EPUB, and a second device');
+  const ctxA = await browser.createBrowserContext();
+  const A = await ctxA.newPage();
+  await lightMode(A);
+  const errorsA = [];
+  A.on('pageerror', (e) => errorsA.push(e.message));
+  await login(A, 'frida');
+  await chooseOnImport(A, state.epubPath, 'Sync with my server');
+  await epubReady(A);
+  const pull = await waitUntil(async () => {
+    const p = await serverPull(A);
+    return p.docs?.length === 1 && p.docs[0].file_ready ? p : null;
+  }, { timeout: 30000, label: 'the book and its file to reach the server' });
+  const doc = pull.docs[0];
+  check('the server knows it as an EPUB with its chapters', doc.kind === 'epub' && doc.page_count === 3 && doc.title === EPUB_TITLE, JSON.stringify({ k: doc.kind, n: doc.page_count }));
+  const head = await A.evaluate(async (sha) => (await fetch(`/api/files/${sha}`, { credentials: 'include' })).headers.get('content-type'), doc.file_sha256);
+  check('the file is served as an EPUB', /application\/epub\+zip/.test(head), head);
+
+  // a highlight on A, in chapter 3
+  await A.click('[data-testid="epub-contents-btn"]');
+  await A.waitForSelector('[data-testid="epub-toc-item"]');
+  await A.evaluate(() => [...document.querySelectorAll('[data-testid="epub-toc-item"]')][2].click());
+  await waitUntil(() => frameHas(A, 'quohog'), { label: 'chapter 3' });
+  await A.click('[data-testid="epub-contents-btn"]');
+  await selectInChapter(A, 'Chowder, clam or cod');
+  await A.waitForSelector('[data-selection-bar]');
+  await A.click('[data-selection-bar] button[aria-label="Highlight"]');
+  const synced = await waitUntil(async () => {
+    const p = await serverPull(A);
+    const a = p.anns?.find((x) => x.page_key === 's2');
+    return a?.marks?.length === 1 && p.docs[0].progress?.cfi ? p : null;
+  }, { timeout: 40000, label: 'the highlight (and the place) to reach the server' });
+  check('the highlight reached the server under its chapter', synced.anns[0].marks[0].type === 'hl' && /^epubcfi\(/.test(synced.anns[0].marks[0].cfi));
+  check('the place in the book reached the server too', /^epubcfi\(/.test(synced.docs[0].progress.cfi) && synced.docs[0].progress.page === 2);
+
+  // device B: a new profile, no copy kept
+  const ctxB = await browser.createBrowserContext();
+  const B = await ctxB.newPage();
+  await lightMode(B);
+  await testDefaults(B, { autoCache: false });
+  const errorsB = [];
+  B.on('pageerror', (e) => errorsB.push(e.message));
+  await login(B, 'frida');
+  await waitUntil(async () => (await dumpDb(B)).docs?.length === 1, { timeout: 30000, label: 'the book to appear on device B' });
+  await B.waitForSelector('[data-testid="epub-badge"]', { timeout: 10000 });
+  check('device B sees an EPUB in its library, with the cover', (await B.$('img[src^="data:image/jpeg"]')) !== null);
+  await B.evaluate(() => document.querySelector('.cursor-pointer')?.click());
+  await epubReady(B, 'quohog');
+  check('device B opens it where device A left off (chapter 3)', await frameHas(B, 'quohog'));
+  check('with caching off, device B keeps no copy of the file', ((await dumpDb(B)).blobs || []).length === 0);
+  await sleep(800);
+  const hl = await whereInChapter(B, 'Chowder, clam or cod');
+  const px = await tintBelow(B, hl);
+  check("device A's highlight is on device B's page", px[2] < 235, `${px}`);
+  await shot(B, '65-epub-device-b');
+
+  // B adds one; A gets it while open
+  await selectInChapter(B, 'The second paragraph');
+  await B.waitForSelector('[data-selection-bar]');
+  await B.click('[data-selection-bar] button[aria-label="Underline"]');
+  await waitUntil(async () => {
+    const p = await serverPull(B);
+    return p.anns.find((x) => x.page_key === 's2')?.marks.filter((m) => !m.del).length === 2;
+  }, { timeout: 40000, label: "device B's underline to reach the server" });
+  await A.evaluate(() => window.dispatchEvent(new Event('online')));
+  await waitUntil(async () => (await epubMarks(A)).filter((m) => !m.del).length === 2, { timeout: 40000, label: "device B's underline to reach device A" });
+  check("device B's underline appears on device A (merged, nothing lost)", true);
+
+  check('no page errors on either device', errorsA.length + errorsB.length === 0, [...errorsA, ...errorsB].join('\n'));
+  await ctxA.close();
+  await ctxB.close();
+}
 
 async function scenarioLibrary(browser, state) {
   section('The library');

@@ -16,8 +16,20 @@ const apiProxy = {
   },
 };
 
+// An EPUB is a web page in a box, and it may carry scripts. The chapters are shown in frames made from blob: URLs, which take
+// the app's own origin — so a script in a book would be a script of this app, with its cookies and its stored library. This
+// policy lets only the app's own files run as scripts, and a blob: frame inherits it: the inline script in a chapter is
+// refused. It is added to production builds only (the dev server needs inline scripts for React refresh).
+// tests/e2e.mjs, scenario `epub`, opens a book whose chapter tries to run a script.
+const CSP = "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'";
+const contentSecurityPolicy = () => ({
+  name: 'quarc-csp',
+  apply: 'build',
+  transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CSP }, injectTo: 'head-prepend' }],
+});
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), contentSecurityPolicy()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: {

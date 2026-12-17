@@ -9,12 +9,13 @@
     "prebuild": "node scripts/copy-pdfjs-assets.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test test/shapeRecognition.test.js test/selectionCut.test.js test/geometry.test.js test/inkBuckets.test.js test/marks.test.js test/export.test.js test/find.test.js test/snip.test.js test/color.test.js test/pdfError.test.js test/keepAwake.test.js test/history.test.js test/inkDiff.test.js test/pdfLinks.test.js test/device.test.js test/scrollbar.test.js test/caching.test.js test/pdfComments.test.js test/i18n.test.js test/textWrap.test.js"
+    "test": "node --test test/shapeRecognition.test.js test/selectionCut.test.js test/geometry.test.js test/inkBuckets.test.js test/marks.test.js test/export.test.js test/find.test.js test/snip.test.js test/color.test.js test/pdfError.test.js test/keepAwake.test.js test/history.test.js test/inkDiff.test.js test/pdfLinks.test.js test/device.test.js test/scrollbar.test.js test/caching.test.js test/pdfComments.test.js test/epubReader.test.js test/i18n.test.js test/textWrap.test.js"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.1",
     "dexie": "^4.0.8",
     "dexie-react-hooks": "^1.1.7",
+    "foliate-js": "1.0.1",
     "i18next": "^23.11.5",
     "lucide-react": "^0.460.0",
     "pdf-lib": "^1.17.1",
@@ -31,6 +32,7 @@
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.19",
+    "fflate": "0.8.2",
     "postcss": "^8.4.39",
     "tailwindcss": "^3.4.6",
     "vite": "^5.3.4"

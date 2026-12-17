@@ -30,21 +30,21 @@ struct Queue {
 
 struct Pending(Mutex<Queue>);
 
-fn is_pdf(path: &Path) -> bool {
-    path.extension().map_or(false, |e| e.eq_ignore_ascii_case("pdf")) && path.is_file()
+fn is_book(path: &Path) -> bool {
+    path.extension().map_or(false, |e| e.eq_ignore_ascii_case("pdf") || e.eq_ignore_ascii_case("epub")) && path.is_file()
 }
 
-/// A command-line argument that names a PDF: a plain path, or a file:// URL (some Linux launchers).
-fn pdf_from_arg(arg: &str) -> Option<PathBuf> {
+/// A command-line argument that names a PDF or an EPUB: a plain path, or a file:// URL (some Linux launchers).
+fn book_from_arg(arg: &str) -> Option<PathBuf> {
     let path = match url::Url::parse(arg) {
         Ok(u) if u.scheme() == "file" => u.to_file_path().ok()?,
         _ => PathBuf::from(arg),
     };
-    is_pdf(&path).then_some(path)
+    is_book(&path).then_some(path)
 }
 
-fn pdfs_from_args<I: IntoIterator<Item = String>>(args: I) -> Vec<PathBuf> {
-    args.into_iter().skip(1).filter_map(|a| pdf_from_arg(&a)).collect()
+fn books_from_args<I: IntoIterator<Item = String>>(args: I) -> Vec<PathBuf> {
+    args.into_iter().skip(1).filter_map(|a| book_from_arg(&a)).collect()
 }
 
 /// Tells the page about whatever is waiting, if it can hear it. Otherwise it waits for the page load.
@@ -64,8 +64,8 @@ fn flush(app: &AppHandle) {
     }
 }
 
-fn open_pdfs(app: &AppHandle, paths: Vec<PathBuf>) {
-    let paths: Vec<PathBuf> = paths.into_iter().filter(|p| is_pdf(p)).collect();
+fn open_books(app: &AppHandle, paths: Vec<PathBuf>) {
+    let paths: Vec<PathBuf> = paths.into_iter().filter(|p| is_book(p)).collect();
     if paths.is_empty() {
         return;
     }
@@ -91,7 +91,7 @@ fn main() {
     let app = tauri::Builder::default()
         // First, as the plugin requires: a second launch ends here and its arguments come to us.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            open_pdfs(app, pdfs_from_args(args));
+            open_books(app, books_from_args(args));
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -116,7 +116,7 @@ fn main() {
             }
         })
         .setup(|app| {
-            open_pdfs(app.handle(), pdfs_from_args(std::env::args()));
+            open_books(app.handle(), books_from_args(std::env::args()));
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -126,7 +126,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         {
             if let tauri::RunEvent::Opened { urls } = event {
-                open_pdfs(app, urls.iter().filter_map(|u| u.to_file_path().ok()).collect());
+                open_books(app, urls.iter().filter_map(|u| u.to_file_path().ok()).collect());
             }
         }
         #[cfg(not(target_os = "macos"))]

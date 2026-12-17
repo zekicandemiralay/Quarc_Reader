@@ -1,6 +1,6 @@
 # Quarc Reader
 
-A self-hosted PDF reader made for **reading with a pencil**: paper-like pages, the full Quarc Notes drawing engine on top of
+A self-hosted PDF and EPUB reader made for **reading with a pencil**: paper-like pages, the full Quarc Notes drawing engine on top of
 every page, real text highlights and notes, and a library that follows you across devices — or stays on one, your choice
 per document. It uses the **same login as every other Quarc app** and runs on the web, Android, Windows/macOS/Linux and
 iOS (as a PWA).
@@ -9,6 +9,10 @@ iOS (as a PWA).
 - **A proper PDF reader** — continuous **scroll** mode and **book** mode (one whole page at a time: swipe, tap the edges, arrow keys),
   asked every time a document opens (or remembered, from Settings), pinch/double-tap zoom, jump to any page, reading position
   remembered per document, bookmarks, sepia (default) / white / dark paper, a "continue reading" shelf
+- **EPUB books too** — the same library, the same scroll / book question, sepia / white / dark paper, and your own text size and
+  line spacing; a table of contents, find in the book, bookmarks, highlights / underlines / strike-throughs with notes (anchored in
+  the text, so they stay put when the text reflows), undo, and everything synced like a PDF's. (No pencil on an EPUB: the text
+  reflows, so there is no fixed page to draw on.)
 - **Find in the document** — Ctrl+F (or the search button): every hit in the book is counted and marked on the page, next / previous
   step through them, accents optional ("cay" finds "çay")
 - **Snip part of a page** — drag a rectangle (move or resize it by its handles), then **copy it as a picture** (Ctrl+C), **save** it, or
@@ -30,7 +34,7 @@ iOS (as a PWA).
   time; "stop syncing" removes the server copy and keeps everything on the device
 - **Offline-first sync** — everything works offline and syncs when back online; two devices drawing on the same page both keep
   every stroke. Big files go up in resumable 8 MB chunks (verified by SHA-256) and are read from the server in byte ranges
-- **Open from anywhere** — "Open with Quarc Reader" for a PDF in your file manager, mail or downloads, and **Share → Quarc Reader**
+- **Open from anywhere** — "Open with Quarc Reader" for a PDF or EPUB in your file manager, mail or downloads, and **Share → Quarc Reader**
   on Android; double-click a PDF on Windows/macOS/Linux (a PDF you already have simply opens where you left off)
 - **Share links** — send a link over Tailscale: anyone who can reach your server can read the document (no account, read-only),
   with or without your annotations, with an optional expiry, revocable any time. A Quarc user can add it to their own library
@@ -101,7 +105,7 @@ desktop app from [Releases](https://github.com/zekicandemiralay/Quarc_Reader/rel
 
 ```
 backend/    Express + SQLite. documents, per-page annotations, files (content-addressed), share links
-frontend/   React 18 + Vite + Tailwind + Dexie (IndexedDB) + zustand + i18next + Excalidraw + pdf.js + pdf-lib
+frontend/   React 18 + Vite + Tailwind + Dexie (IndexedDB) + zustand + i18next + Excalidraw + pdf.js + pdf-lib + foliate-js (EPUB)
 desktop/    Tauri 2 wrapper (loads the server URL; native Save-as dialog)
 mobile/     Capacitor 6 Android wrapper (bundles the web build; share sheet for Save PDF)
 tests/      browser tests (real backend + production build + headless Chrome)
@@ -112,6 +116,13 @@ page-local coordinates (page key `p<index>` for a PDF page, `n<id>` for an inser
 changing the layout never moves anyone's ink, and sync sends only the pages that changed. The server never overwrites: ink
 merges stroke by stroke, highlights/bookmarks/note pages merge by id, deletions are tombstones, and the device that read
 last decides the reading position. A document set to *local only* never produces a single request.
+
+**EPUB.** The same row (`kind: 'epub'`, the chapter count where a PDF has its page count) and the same sync. An EPUB reflows, so
+nothing is a rectangle on a page: highlights, underlines, strike-throughs and notes are kept per chapter (page key `s<index>`),
+anchored in the text by a CFI (the standard way to point into an EPUB), and bookmarks and the reading position are CFIs too.
+[foliate-js](https://github.com/johnfactotum/foliate-js) (pinned to one version: its API is not stable) reads the book. A book's
+chapters are web pages and may contain scripts, so the app's page carries a `Content-Security-Policy` (set by the build, in
+`index.html`) that allows no script but its own: a script inside a book never runs.
 
 ### API
 

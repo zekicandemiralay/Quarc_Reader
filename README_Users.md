@@ -1,7 +1,7 @@
 # Quarc Reader — User Guide
 
-Read PDFs, highlight them, write in the margins with a pencil, and keep it all in step across your devices — or keep a
-document just on one.
+Read PDFs and EPUB books, highlight them, write in the margins of a PDF with a pencil, and keep it all in step across your
+devices — or keep a document just on one.
 
 ## Getting started
 
@@ -14,9 +14,9 @@ You need [Tailscale](https://tailscale.com) installed and connected. Then:
 
 Sign in with the same username and password as Quarc Music — it is the same account.
 
-## Adding PDFs
+## Adding PDFs and books
 
-Tap **Add PDF** (or drop files on the library). For every PDF you choose where it lives:
+Tap **Add book** (or drop files on the library). It takes **PDF** and **EPUB** files. For every one you choose where it lives:
 
 | | Keep on this device only | Sync with my server |
 |---|---|---|
@@ -30,9 +30,9 @@ Tick **Remember my choice** to stop being asked (change it in Settings → Libra
 document later: card menu **⋮ → Sync with my server…** or **Stop syncing (keep on this device)…**. Stopping removes the
 document from the server and from your other devices; this device keeps the file and everything you wrote.
 
-## Opening a PDF from another app
+## Opening a PDF or EPUB from another app
 
-You don't have to start in Quarc Reader. A PDF you open this way is added to your library exactly like **Add PDF** (you are asked
+You don't have to start in Quarc Reader. A file you open this way is added to your library exactly like **Add book** (you are asked
 whether it stays on this device or syncs, unless you ticked "Remember my choice"), then it opens. A PDF you already have just
 opens, where you left off.
 
@@ -42,7 +42,7 @@ opens, where you left off.
   already open, the PDF opens in that window. (To make it your default PDF app, use your system's "Default apps" setting.)
 - **Installed web app (Chrome, Edge):** once you have installed Quarc Reader from the browser, it is offered under **Open with**
   too; on Android, installed this way it also appears in the share sheet.
-- **iOS:** not possible for a web app added to the Home Screen — use **Add PDF** inside the app.
+- **iOS:** not possible for a web app added to the Home Screen — use **Add book** inside the app.
 - A PDF *link* in a browser is not handled yet: download it first, then open it from the downloads.
 
 ## Reading
@@ -81,6 +81,26 @@ opens, where you left off.
 - Your place is remembered, and follows you to your other devices for synced documents.
 - **Bookmark** this page with the ribbon icon; the list icon shows your bookmarks, highlights and notes.
 - Tap the corner button in the page counter to hide the toolbars while you read.
+
+## Reading an EPUB
+
+An EPUB is read in the same screen, but it is not a fixed page: the text flows to fit your screen. So there is no pencil on an
+EPUB — you highlight text and write notes instead (and there are no note pages).
+
+- **Scroll or book?** The same question as for a PDF. In **scroll** the chapter is one long page: scroll to the end and on, and the
+  next chapter follows. In **book** it is one page (or two side by side on a wide screen) at a time: swipe, tap the edge, or use the
+  arrow keys.
+- **Where am I?** The bar at the bottom shows the chapter and how far through the book you are; drag it to go anywhere. The
+  **contents** button (top) lists the chapters.
+- **Make it comfortable:** **View** (top right) has the paper (sepia, white, dark), the **text size**, the line spacing and
+  whether the text is justified. The text size and spacing are the same for every book; the paper is remembered per book.
+- **Find in the book:** **Ctrl+F** or the search button — every match in the book, with a bit of the sentence; tap one to go there.
+- **Highlight:** select text, then pick a colour, underline, strike through, or add a note. Tap a highlight to change it, read
+  its note or delete it. Everything you marked is listed under the **notes** button. **Undo** (Ctrl+Z) works as in a PDF.
+- **Bookmarks** mark a place in the text; they follow you when you change the text size.
+- It is the same account, the same sync: a synced EPUB, its highlights, notes, bookmarks and your place are on all your devices
+  (a book is downloaded to a device when you first open it there).
+- Not yet: **share links** for an EPUB, and books with copy protection (DRM) — those cannot be read and are refused when added.
 
 ## Writing and highlighting
 
@@ -142,5 +162,6 @@ their own copy.
 
 - A document kept on one device only is only on that device: back it up, and note that clearing the app's data deletes it.
   Settings → *Clear data on this device* warns you how many such documents you have.
-- Password-protected PDFs are not supported yet.
+- Password-protected PDFs are not supported yet. EPUBs with copy protection (DRM) cannot be read.
+- A book's own scripts never run: an EPUB is shown as text and pictures only.
 - Library trash: moving to the trash is undoable; **Delete forever** is not.

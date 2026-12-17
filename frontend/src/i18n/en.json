@@ -72,6 +72,7 @@
       "network": "The server could not be reached. Check that Tailscale is connected, then try again.",
       "unknown": "This document could not be opened.",
       "engine": "The PDF engine could not be loaded from the server, so no PDF can be shown. Reload the page (Ctrl+F5); if it keeps happening, the app on the server needs updating.",
+      "epub": "This book could not be read. The file may be damaged, or protected by DRM, which Quarc Reader cannot open.",
       "signInAgain": "Sign in again"
     },
     "errorDetails": "Details",
@@ -139,6 +140,25 @@
       "cutFree": "Cut free"
     }
   },
+  "epub": {
+    "contents": "Contents",
+    "noContents": "This book has no table of contents.",
+    "searchPlaceholder": "Search in this book…",
+    "searching": "Searching… {{pct}}%",
+    "noResults": "Nothing found.",
+    "found": "{{count}} found",
+    "noHighlights": "Nothing highlighted yet. Select some text and pick a colour.",
+    "textSize": "Text size",
+    "smaller": "Smaller text",
+    "larger": "Larger text",
+    "spacing": "Line spacing",
+    "justify": "Justify text",
+    "addBookmark": "Bookmark this place",
+    "prevPage": "Previous page",
+    "nextPage": "Next page",
+    "progress": "Reading progress",
+    "backFromLink": "Back"
+  },
   "readingStyle": {
     "opening": "Opening",
     "title": "How do you want to read this?",
@@ -148,7 +168,7 @@
     "book": { "title": "Book", "body": "One page at a time. Swipe or tap the edge to turn it." }
   },
   "library": {
-    "addPdf": "Add PDF",
+    "addPdf": "Add book",
     "search": "Search your library",
     "sort": "Sort",
     "sortBy": { "recent": "Recently read", "title": "Title", "added": "Recently added" },
@@ -156,28 +176,30 @@
     "listView": "Show as list",
     "filter": { "all": "All", "reading": "Reading", "favorites": "Favorites", "local": "This device only", "trash": "Trash" },
     "empty": {
-      "all": "Your library is empty. Add a PDF to start reading, highlighting and writing in the margins.",
+      "all": "Your library is empty. Add a PDF or an EPUB to start reading, highlighting and writing in the margins.",
       "reading": "Nothing in progress.",
       "favorites": "No favorites yet.",
       "local": "Nothing is kept on this device only.",
       "trash": "The trash is empty."
     },
-    "dropHere": "Drop PDFs to add them",
+    "dropHere": "Drop PDFs or EPUBs to add them",
     "adding": "Adding {{name}} ({{n}} of {{total}})…",
-    "added": "{{count}} PDFs added",
+    "added": "{{count}} books added",
     "alreadyHave": "“{{title}}” is already in your library.",
-    "onlyPdf": "Only PDF files can be added.",
+    "onlyPdf": "Only PDF and EPUB files can be added.",
     "openFailed": "That file could not be opened from the other app.",
     "openFailed_other": "{{count}} files could not be opened from the other app.",
     "importError": {
       "password": "“{{name}}” is password-protected, which is not supported yet.",
       "invalid": "“{{name}}” could not be read as a PDF.",
+      "epub": "“{{name}}” could not be read as an EPUB. It may be damaged, or protected by DRM, which cannot be read here.",
       "engine": "The PDF engine could not be loaded from the server, so “{{name}}” could not be read. Reload the page (Ctrl+F5); if it keeps happening, the app on the server needs updating."
     },
     "pages": "pages",
     "continue": "Continue reading",
     "resume": "Resume",
     "pageOf": "Page {{n}} of {{total}}",
+    "percentRead": "{{pct}}% read",
     "count": "{{count}} document",
     "count_other": "{{count}} documents",
     "emptyTitle": "Your shelf is empty",

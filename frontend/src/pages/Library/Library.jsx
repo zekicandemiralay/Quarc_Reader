@@ -4,10 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Plus, Search, Settings as SettingsIcon, LayoutGrid, List, Cloud, HardDrive, MoreVertical, Star, Trash2, RotateCcw, Share2, Download, CloudOff, Pencil, ArrowUpDown, CheckCircle2, X, ArrowRight, FileUp } from 'lucide-react';
 import { db } from '../../lib/db';
-import { importPdf, findDuplicate, ImportError, trashDoc, restoreDoc, purgeDoc, updateDoc, removeOfflineCopy, cacheOffline } from '../../lib/library';
+import { importBook, findDuplicate, ImportError, trashDoc, restoreDoc, purgeDoc, updateDoc, removeOfflineCopy, cacheOffline } from '../../lib/library';
 import { useTransfers } from '../../lib/files';
 import { useSyncStatus } from '../../lib/sync';
 import { relativeTime } from '../../lib/time';
+import { looksLikeBook } from '../../lib/bookFile';
 import useAuthStore from '../../store/authStore';
 import useSettings from '../../store/settingsStore';
 import useIncoming from '../../store/incomingStore';
@@ -63,10 +64,10 @@ export default function Library() {
   const sortBtn = useRef(null);
   const [sortOpen, setSortOpen] = useState(false);
 
-  // ----- adding PDFs --------------------------------------------------------------------
+  // ----- adding PDFs and EPUBs ----------------------------------------------------------
 
   function pickFiles(fileList) {
-    const files = [...fileList].filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+    const files = [...fileList].filter(looksLikeBook);
     if (!files.length) {
       toast(t('library.onlyPdf'));
       return;
@@ -76,12 +77,12 @@ export default function Library() {
     else runImport(files, syncChoice);
   }
 
-  // PDFs opened with this app from outside (file manager, share sheet, double-click): the same path as
-  // "Add PDF" — the local-or-sync question, then the reader — except that a PDF you already have is just
+  // Books opened with this app from outside (file manager, share sheet, double-click): the same path as
+  // "Add book" — the local-or-sync question, then the reader — except that one you already have is just
   // opened (you are continuing to read it; there is nothing to ask).
   async function openIncoming(files) {
     const [only] = files;
-    if (files.length === 1 && (only.type === 'application/pdf' || /\.pdf$/i.test(only.name))) {
+    if (files.length === 1 && looksLikeBook(only)) {
       const have = await findDuplicate(only, user.id).catch(() => null);
       if (have) {
         navigate(`/read/${have.id}`);
@@ -104,7 +105,7 @@ export default function Library() {
     for (let i = 0; i < files.length; i++) {
       setProgress({ done: i, total: files.length, name: files[i].name });
       try {
-        const { doc, duplicate } = await importPdf(files[i], { sync: mode, owner: user.id });
+        const { doc, duplicate } = await importBook(files[i], { sync: mode, owner: user.id });
         last = doc;
         if (duplicate) toast(t('library.alreadyHave', { title: doc.title }));
       } catch (err) {
@@ -199,7 +200,7 @@ export default function Library() {
         <input
           ref={fileInput}
           type="file"
-          accept="application/pdf,.pdf"
+          accept="application/pdf,application/epub+zip,.pdf,.epub"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -443,8 +444,13 @@ function Cover({ doc, cached, className = '' }) {
         <div className="flex h-full w-full flex-col justify-between p-[12%] text-[#fbf3e2]" style={{ background: `linear-gradient(150deg, ${a}, ${b})` }}>
           <div className="h-px w-8 bg-[#fbf3e2]/50" />
           <p className="line-clamp-4 font-serif text-[clamp(0.7rem,2.6vw,1rem)] font-semibold leading-tight">{doc.title}</p>
-          <p className="truncate text-[0.6rem] uppercase tracking-widest opacity-70">{doc.author || 'PDF'}</p>
+          <p className="truncate text-[0.6rem] uppercase tracking-widest opacity-70">{doc.author || (doc.kind === 'epub' ? 'EPUB' : 'PDF')}</p>
         </div>
+      )}
+      {doc.kind === 'epub' && (
+        <span data-testid="epub-badge" className="absolute left-1.5 top-1.5 rounded-full bg-black/55 px-1.5 py-0.5 text-[0.55rem] font-semibold tracking-widest text-white backdrop-blur">
+          EPUB
+        </span>
       )}
       {cloud && !cached && doc.file_ready && (
         <span className="absolute bottom-2 left-2 rounded-full bg-black/55 p-1 text-white backdrop-blur" title={t('library.notOnDevice')}>
@@ -491,7 +497,7 @@ function Resume({ doc, cached, onOpen }) {
           <span className="text-xs tabular-nums text-neutral-500">{pct}%</span>
         </div>
         <p className="mt-1.5 text-xs text-neutral-400">
-          {t('library.pageOf', { n: page, total: doc.page_count || 1 })}
+          {doc.kind === 'epub' ? t('library.percentRead', { pct }) : t('library.pageOf', { n: page, total: doc.page_count || 1 })}
           {doc.progress_at ? ` · ${relativeTime(doc.progress_at, i18n.language)}` : ''}
         </p>
         <span className="mt-4 hidden items-center gap-2 rounded-full bg-accent px-5 py-2 text-sm font-medium text-white shadow-soft transition group-hover:bg-accent-dark sm:inline-flex">
@@ -559,7 +565,8 @@ function DocCard({ doc, layout, cached, transfer, onOpen, onAction }) {
             <MenuItem icon={Pencil} onClick={() => { setMenu(false); onAction('rename'); }}>{t('library.rename')}</MenuItem>
             <MenuSeparator />
             <MenuItem icon={cloud ? HardDrive : Cloud} onClick={() => { setMenu(false); onAction('sync'); }}>{cloud ? t('library.stopSync') : t('library.startSync')}</MenuItem>
-            <MenuItem icon={Share2} onClick={() => { setMenu(false); onAction('share'); }}>{t('share.share')}</MenuItem>
+            {/* (a share link opens in a PDF viewer: an EPUB has none yet) */}
+            {doc.kind !== 'epub' && <MenuItem icon={Share2} onClick={() => { setMenu(false); onAction('share'); }}>{t('share.share')}</MenuItem>}
             {cloud && !cached && doc.file_ready && <MenuItem icon={Download} onClick={() => { setMenu(false); onAction('download'); }}>{t('library.downloadOffline')}</MenuItem>}
             {cloud && cached && doc.file_ready && <MenuItem icon={X} onClick={() => { setMenu(false); onAction('free'); }}>{t('library.removeDownload')}</MenuItem>}
             <MenuSeparator />
@@ -579,7 +586,7 @@ function DocCard({ doc, layout, cached, transfer, onOpen, onAction }) {
           <p className="truncate text-sm text-neutral-500">{doc.author || t('library.unknownAuthor')}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-400">
             {badge}
-            <span>{doc.page_count} {t('library.pages')}</span>
+            <span>{doc.kind === 'epub' ? 'EPUB' : `${doc.page_count} ${t('library.pages')}`}</span>
             {pct > 0 && <span>{Math.round(pct * 100)}%</span>}
             {doc.progress_at && <span>{relativeTime(doc.progress_at, i18n.language)}</span>}
           </div>

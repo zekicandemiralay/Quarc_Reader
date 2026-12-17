@@ -5,7 +5,7 @@ Quarc suite (see `../MIGRATION.md`); same conventions as Quarc Notes / Calendar:
 Tailwind + Dexie + zustand + i18next (en/tr) frontend, nginx with the Tailscale cert, Capacitor Android, Tauri desktop,
 the shared `quarc-auth` login (same `JWT_SECRET`). Ports: public **4008**, backend **3008**, dev backend **3908**.
 
-Decisions made with the owner (don't re-litigate): PDF first, EPUB later (text highlights + notes only, no free ink);
+Decisions made with the owner (don't re-litigate): PDF first, then EPUB (done: text highlights + notes only, no free ink);
 a document is **local-only or synced, chosen per document and changeable later**; "Save PDF" keeps the original and
 exports a copy, with an explicit **Replace in library** (original kept as `orig_sha256`, revertible); share links are
 read-only for anyone who can reach the server, with a per-link choice of including annotations; note pages can be
@@ -186,12 +186,46 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   select tool is switched on, and a pasted picture is resized once decoded: Excalidraw first gives it a 100 px square placeholder
   and its `status` stays `'pending'` for ever in an embed (don't wait for `'saved'`); the picture last copied from a region comes
   back at the region's size, any other is limited to 60 % of the page width.
+- **EPUB** (`reader/EpubView.jsx` the engine wrapper, `pages/Reader/EpubReader.jsx` the screen, `reader/epubStyles.js` + `epubMarks.js` pure +
+  unit-tested, `lib/epub.js`, `lib/bookFile.js`; `ReaderRoute` in `Reader.jsx` picks the screen by `doc.kind`). Reading is **foliate-js**
+  (`<foliate-view>`, MIT, pinned to an exact version: its README says the API is unstable; epub.js was passed over — unmaintained, lodash/core-js).
+  The row is the PDF's with `kind: 'epub'`, `page_count` = number of spine sections, `sizes: []`, `progress = { page: sectionIndex, offset: 0,
+  pct, cfi }` (the server keeps `cfi` ≤ 2000 chars), `bookmarks = [{ id, u, cfi, label, fraction }]`; `docStore.js` accepts `kind` ∈ `pdf|epub`
+  and page keys `s<index>`; `fileStore.contentType` serves a stored file as `application/pdf` / `application/epub+zip` by its first bytes.
+  **Marks** are the PDF's marks with a CFI instead of rects: `{ id, u, type: hl|ul|st, color, cfi, text, note?, rects: [] }` per chapter
+  (`s<index>`), merged/tombstoned/undone with the same `mergeMarks` / `markChanges` / `restoreMarks` and their own `History` in `EpubView`
+  (`rects: []` so an older app draws nothing; the overlay holds one drawing per CFI, so marking the same words again *updates* the mark).
+  `SelectionBar` and `MarkPopover` are reused. **There is no ink, no note pages, no Save PDF / Replace, no share link** for an EPUB (the Library
+  card hides Share; the shared view is PDF-only — a share of an EPUB is the next step; `EpubView` already has `readOnly`).
+  How it behaves: the paginator shows ONE chapter at a time (`flow` = `scrolled` | `paginated`, `margin` 60px — the title bar and bottom bar
+  float over that margin so toggling them never reflows), `next()`/`prev()` cross chapters, a wheel past the end of a chapter (scroll mode, 140 px)
+  turns it, the edges turn pages in book mode (`pageTurn`), a mouse click never hides the bars (a touch tap does). The look is `epubCss` through
+  `renderer.setStyles` (re-applied by foliate on every chapter load): paper colours from `EPUB_PAPER` (`html` gets the paper's background so a
+  short chapter and the rest of the screen are one sheet), `fontSize` % / `spacing` / `justify` from the settings (`epubFontSize`, `epubSpacing`,
+  `epubJustify`; the paper is per document like a PDF's). The position is saved on every move (2.5 s debounce, **flushed on unmount** so a quick
+  leave keeps it) and restored with `view.init({ lastLocation: cfi })`; `fraction` is the END of the visible text (a spread in book mode is
+  longer than a screen in scroll mode: the same place reads as different percentages — compare by the words, not the %). A synced book that
+  is not on the device is **downloaded whole** (`library.bookBlob`: foliate opens the zip in memory; `cacheOffline` when `autoCache`, else a
+  plain `downloadBlob`). Search is `view.search` (an async generator: `{progress}` / `{label, subitems}` / `'done'`), Ctrl+F is caught inside the
+  chapter frame too (`onFind`), `matchDiacritics` = the "accents must match" setting. Errors: `describeBookError` (`stage: download|open`) → the
+  `reader.error.*` strings incl. `epub` (damaged / DRM); a damaged local copy of a synced book is dropped once and the server's read.
+  Import: `importBook` sniffs the first bytes (`kindOfFile`: a ZIP is an EPUB — Android hands a copy *named* `.pdf` over whatever it is) and
+  `importEpub` refuses what foliate cannot open or `assertReadable` finds unreadable (DRM) with `library.importError.epub`.
+  **A book's chapters are web pages in `blob:` iframes that foliate marks `sandbox="allow-same-origin allow-scripts"`, and it does not strip
+  scripts — so a book's script would run with the app's origin (IndexedDB, the session cookie) unless the page forbids it.** The build injects
+  `<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; object-src 'none';
+  base-uri 'self'">` (`vite.config.js`, build only — Vite's dev server needs inline scripts); a `blob:` document inherits its creator's policy.
+  Consequences: **no inline `<script>` in `index.html`** (the theme bootstrap is `public/theme-init.js`) and no `eval`/inline handlers in the app.
+  Scenario `epub` proves a book's inline, external and event-handler scripts do not run. (Capacitor injects its bridge before the meta, so it is
+  not affected — not run on a device.) Not done: share links for an EPUB, fixed-layout EPUBs (foliate has `fixed-layout.js`, untested here), RTL
+  and vertical text (foliate supports them; not looked at), footnote pop-ups, a text-size setting per book, searching the whole library.
 - **"Open with" / share target** (`lib/openWith.js`, started from `main.jsx`): every platform hands a PDF over differently and
   ends as plain `File`s in `store/incomingStore.js`; `App.jsx` (`IncomingFiles`) brings a signed-in user to `/` and `Library`
-  takes the files like "Add PDF" (the local/sync question, then the reader) — except that **one PDF you already have is just
+  takes the files like "Add book" (the local/sync question, then the reader) — except that **one PDF you already have is just
   opened** (`findDuplicate`), with no question. Signed out, the files wait in the store. Per platform:
-  *Android* `OpenWithPlugin.java` (VIEW + SEND/SEND_MULTIPLE filters in the manifest) copies the content:// stream into
-  `cache/incoming/<uuid>.pdf` off the main thread and fires `incoming`; JS calls `takePending()` (also once at start-up — the
+  *Android* `OpenWithPlugin.java` (VIEW + SEND/SEND_MULTIPLE filters in the manifest, for `application/pdf` and `application/epub+zip`, and
+  the `.pdf` / `.epub` name patterns) copies the content:// stream into
+  `cache/incoming/<uuid>.pdf` (`.epub` for an EPUB) off the main thread and fires `incoming`; JS calls `takePending()` (also once at start-up — the
   plugin is idempotent), reads the copy with `fetch(Capacitor.convertFileSrc(path))` and calls `discard()`.
   *Desktop* `main.rs`: Windows/Linux get the path as an argument (a second launch is forwarded by `tauri-plugin-single-instance`),
   macOS via `RunEvent::Opened`; each file is added to the fs plugin's **runtime scope** (`fs_scope().allow_file`) — the capability
@@ -269,10 +303,10 @@ tests/      browser tests: real backend + production build + headless Chrome (te
 ## Commands
 
 ```bash
-cd backend  && npm test                  # 27 API tests (temp SQLite + data dir)
-cd frontend && npm test                  # 219 unit tests (geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, i18n, shapes; i18n lists run-time key families in DYNAMIC)
+cd backend  && npm test                  # 30 API tests (temp SQLite + data dir)
+cd frontend && npm test                  # 228 unit tests (EPUB styles/marks/file kinds/open errors, geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, i18n, shapes; i18n lists run-time key families in DYNAMIC)
 cd frontend && npm run build && cd ../tests && npm install && npm test   # browser tests (screenshots -> $E2E_OUT)
-cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours library big   (427 checks in all)
+cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours epub epubcloud library big   (490 checks in all)
 cd frontend && npm run dev               # proxies /api/auth -> :3902 (quarc-auth), /api -> :3908
 ```
 
@@ -281,7 +315,7 @@ services. Don't patch JS test files with shell/Python string replacement — esc
 
 ## Not done / next
 
-- EPUB (text highlights + typed notes via CFI); two-page spread in book mode (the page-local storage already allows a
+- Share links for an EPUB (see its bullet); two-page spread in book mode for PDFs (the page-local storage already allows a
   different layout); password-protected PDFs; page thumbnails/outline panel; find-in-text extras (see its bullet above); opening a PDF
   *link* (http/https) from a browser in the app (the "open with" intent filters only cover content/file URIs).
 - Builds: the Android debug APK builds on the dev machine with Android Studio's JDK and SDK (`JAVA_HOME` =

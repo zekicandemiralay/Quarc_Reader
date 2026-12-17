@@ -173,7 +173,8 @@ public class OpenWithPlugin extends Plugin {
 
         File dir = new File(ctx.getCacheDir(), DIR);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no cache folder");
-        File out = new File(dir, UUID.randomUUID() + ".pdf");
+        String name = displayName(resolver, uri);
+        File out = new File(dir, UUID.randomUUID() + (name.toLowerCase().endsWith(".epub") ? ".epub" : ".pdf"));
         long size = 0;
         try (InputStream in = resolver.openInputStream(uri); OutputStream os = new FileOutputStream(out)) {
             if (in == null) throw new IOException("unreadable");
@@ -191,7 +192,7 @@ public class OpenWithPlugin extends Plugin {
 
         JSObject file = new JSObject();
         file.put("path", out.getAbsolutePath());
-        file.put("name", displayName(resolver, uri));
+        file.put("name", name);
         file.put("size", size);
         return file;
     }
@@ -217,7 +218,8 @@ public class OpenWithPlugin extends Plugin {
         if (name == null || name.trim().isEmpty()) name = uri.getLastPathSegment();
         if (name == null || name.trim().isEmpty()) name = "document";
         name = name.substring(name.lastIndexOf('/') + 1);
-        if (!name.toLowerCase().endsWith(".pdf")) name = name + ".pdf";
+        String lower = name.toLowerCase();
+        if (!lower.endsWith(".pdf") && !lower.endsWith(".epub")) name = name + ".pdf"; // (what it really is, the web side finds out from the bytes)
         return name;
     }
 

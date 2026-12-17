@@ -5,6 +5,7 @@ import { openPdf, measurePages, readMeta, renderThumb } from './pdf';
 import { describeOpenError } from './pdfError';
 import { queueDocChange, queueAnn, pickSynced, removeDocLocally, syncSoon, runUploads, sync } from './sync';
 import { fileStatus } from './files';
+import { kindOfFile, titleFromName } from './bookFile';
 
 // Everything the library screen and the reader do to documents. The one rule
 // that matters most: a document with sync === 'local' NEVER produces an outbox
@@ -21,13 +22,79 @@ export class ImportError extends Error {
   }
 }
 
-const titleFromName = (name) => name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim() || 'Untitled';
-
 const findBySha = (owner, sha) => db.docs.where('owner').equals(owner).filter((d) => d.file_sha256 === sha && !d.is_deleted).first();
 
 // The document in the library that is exactly this file (same bytes), if there is one.
 export async function findDuplicate(file, owner) {
   return findBySha(owner, await sha256Hex(await file.arrayBuffer()));
+}
+
+// Adds a PDF or an EPUB to the library (what it is is read from the file's first bytes). Resolves to { doc, duplicate }.
+export async function importBook(file, opts) {
+  return (await kindOfFile(file)) === 'epub' ? importEpub(file, opts) : importPdf(file, opts);
+}
+
+// An EPUB: the same library, the same local-or-synced choice, the same row — with kind 'epub', the chapter count where a PDF has
+// its page count, and no page sizes or note pages (an EPUB reflows; what is kept on it is marks anchored in its text, see
+// reader/epubMarks.js).
+export async function importEpub(file, { sync: mode, owner, onStep }) {
+  onStep?.('reading');
+  const buffer = await file.arrayBuffer();
+  const sha = await sha256Hex(buffer);
+
+  const dup = await findBySha(owner, sha);
+  if (dup) return { doc: dup, duplicate: true };
+
+  const blob = new Blob([buffer], { type: 'application/epub+zip' });
+  onStep?.('analyzing');
+  let info;
+  try {
+    const { readEpubInfo } = await import('./epub'); // the EPUB engine is only loaded when there is an EPUB
+    info = await readEpubInfo(blob);
+  } catch (err) {
+    console.error('[Quarc Reader] could not read the EPUB', err);
+    throw new ImportError('epub', 'This file could not be read as an EPUB.');
+  }
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const doc = {
+    id,
+    owner,
+    sync: mode,
+    kind: 'epub',
+    title: info.title || titleFromName(file.name || ''),
+    author: info.author || null,
+    file_sha256: sha,
+    file_size: blob.size,
+    orig_sha256: null,
+    file_ready: false,
+    page_count: info.sections,
+    sizes: [],
+    layout: null,
+    thumb: info.thumb,
+    progress: null,
+    progress_at: null,
+    bookmarks: [],
+    settings: {},
+    is_favorite: 0,
+    is_deleted: 0,
+    created_at: now,
+    updated_at: now,
+    opened_at: null,
+    server_updated_at: null,
+  };
+  onStep?.('saving');
+  await db.transaction('rw', db.docs, db.blobs, async () => {
+    await db.blobs.put({ sha256: sha, blob, size: blob.size, last_used: Date.now() });
+    await db.docs.put(doc);
+  });
+  if (mode === 'cloud') {
+    await queueDocChange(id, { fields: doc });
+    runUploads();
+  }
+  emit('docs-changed', [id]);
+  return { doc, duplicate: false };
 }
 
 // Adds a PDF to the library. `sync` is the user's choice for this document:
@@ -117,6 +184,22 @@ export async function updateDoc(id, patch) {
   if (doc.sync === 'cloud') await queueDocChange(id, { fields: patch });
   emit('docs-changed', [id]);
   return next;
+}
+
+// Marks one bookmark as deleted (or alive again), read fresh from the database because the step may be undone or redone long
+// after the list in memory has moved on. The change is newer than any copy on another device.
+export async function setBookmarkDeleted(docId, bookmarkId, deleted) {
+  const fresh = await db.docs.get(docId);
+  if (!fresh) return;
+  let touched = false;
+  const bookmarks = (fresh.bookmarks || []).map((b) => {
+    if (b.id !== bookmarkId || !!b.del === deleted) return b;
+    touched = true;
+    const { del, ...rest } = b; // eslint-disable-line no-unused-vars
+    const u = Math.max(Date.now(), (b.u || 0) + 1);
+    return deleted ? { ...rest, del: true, u } : { ...rest, u };
+  });
+  if (touched) await updateDoc(docId, { bookmarks });
 }
 
 // Local-only bookkeeping that is not worth syncing (when it was last opened).
@@ -224,6 +307,22 @@ export async function pdfSource(doc) {
   }
   if (doc.sync === 'cloud' && doc.file_ready && doc.file_sha256) return { url: fileUrl(doc.file_sha256), withCredentials: true, local: false };
   return null;
+}
+
+// The bytes of an EPUB. A book is read whole (it is a zip that foliate-js opens in full; unlike a PDF it cannot be read by byte
+// ranges), so one that is only on the server is downloaded first — and kept on this device when `keep` is set (the "keep synced
+// documents here" setting). null = not available right now (not downloaded and not on the server).
+export async function bookBlob(doc, { keep = true, onProgress } = {}) {
+  const source = await pdfSource(doc);
+  if (!source) return null;
+  if (source.blob) return source.blob;
+  if (keep) {
+    await cacheOffline(doc.id, { onProgress });
+    return (await pdfSource(doc))?.blob ?? null;
+  }
+  const blob = await downloadBlob(source.url, { onProgress });
+  if (doc.file_size && blob.size !== doc.file_size) throw new Error(`The download was incomplete (${blob.size} of ${doc.file_size} bytes).`);
+  return blob;
 }
 
 const VERIFY_HASH_UP_TO = 150 * 1024 * 1024; // bytes

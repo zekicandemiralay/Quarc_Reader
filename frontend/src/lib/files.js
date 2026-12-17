@@ -88,7 +88,7 @@ export async function uploadBlob(sha, blob, { onProgress, signal } = {}) {
 // Downloads a whole file into a Blob, reporting progress.
 export async function downloadBlob(url, { onProgress, signal } = {}) {
   const res = await fetch(url, { credentials: 'include', signal });
-  if (!res.ok) throw new Error(`download failed: ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`download failed: ${res.status}`), { status: res.status });
   const total = Number(res.headers.get('content-length')) || 0;
   if (!res.body?.getReader) {
     const blob = await res.blob();
@@ -106,7 +106,7 @@ export async function downloadBlob(url, { onProgress, signal } = {}) {
     if (total) onProgress?.(got / total);
   }
   onProgress?.(1);
-  return new Blob(parts, { type: 'application/pdf' });
+  return new Blob(parts, { type: res.headers.get('content-type') || 'application/pdf' });
 }
 
 export const fileUrl = (sha) => apiUrl(`/api/files/${sha}`);

@@ -72,6 +72,7 @@
       "network": "Sunucuya ulaşılamadı. Tailscale'in bağlı olduğunu kontrol et, sonra tekrar dene.",
       "unknown": "Bu belge açılamadı.",
       "engine": "PDF motoru sunucudan yüklenemedi, bu yüzden hiçbir PDF gösterilemiyor. Sayfayı yenile (Ctrl+F5); sürerse sunucudaki uygulamanın güncellenmesi gerekir.",
+      "epub": "Bu kitap okunamadı. Dosya bozuk olabilir ya da Quarc Reader'ın açamadığı bir DRM korumasına sahip olabilir.",
       "signInAgain": "Yeniden giriş yap"
     },
     "errorDetails": "Ayrıntılar",
@@ -139,6 +140,25 @@
       "cutFree": "Serbest kes"
     }
   },
+  "epub": {
+    "contents": "İçindekiler",
+    "noContents": "Bu kitabın içindekiler listesi yok.",
+    "searchPlaceholder": "Kitapta ara…",
+    "searching": "Aranıyor… %{{pct}}",
+    "noResults": "Hiçbir şey bulunamadı.",
+    "found": "{{count}} sonuç",
+    "noHighlights": "Henüz bir şey vurgulanmadı. Metni seç ve bir renk seç.",
+    "textSize": "Yazı boyutu",
+    "smaller": "Daha küçük yazı",
+    "larger": "Daha büyük yazı",
+    "spacing": "Satır aralığı",
+    "justify": "Metni iki yana yasla",
+    "addBookmark": "Bu yeri işaretle",
+    "prevPage": "Önceki sayfa",
+    "nextPage": "Sonraki sayfa",
+    "progress": "Okuma ilerlemesi",
+    "backFromLink": "Geri"
+  },
   "readingStyle": {
     "opening": "Açılıyor",
     "title": "Bunu nasıl okumak istersin?",
@@ -148,7 +168,7 @@
     "book": { "title": "Kitap", "body": "Tek seferde bir sayfa. Çevirmek için kaydır veya kenara dokun." }
   },
   "library": {
-    "addPdf": "PDF ekle",
+    "addPdf": "Kitap ekle",
     "search": "Kitaplığında ara",
     "sort": "Sırala",
     "sortBy": { "recent": "Son okunan", "title": "Başlık", "added": "Son eklenen" },
@@ -156,28 +176,30 @@
     "listView": "Liste olarak göster",
     "filter": { "all": "Tümü", "reading": "Okunuyor", "favorites": "Favoriler", "local": "Yalnızca bu cihaz", "trash": "Çöp" },
     "empty": {
-      "all": "Kitaplığın boş. Okumaya, vurgulamaya ve kenarlara yazmaya başlamak için bir PDF ekle.",
+      "all": "Kitaplığın boş. Okumaya, vurgulamaya ve kenarlara yazmaya başlamak için bir PDF ya da EPUB ekle.",
       "reading": "Devam eden bir şey yok.",
       "favorites": "Henüz favori yok.",
       "local": "Yalnızca bu cihazda tutulan bir şey yok.",
       "trash": "Çöp boş."
     },
-    "dropHere": "Eklemek için PDF'leri bırak",
+    "dropHere": "Eklemek için PDF veya EPUB dosyalarını bırak",
     "adding": "{{name}} ekleniyor ({{n}} / {{total}})…",
-    "added": "{{count}} PDF eklendi",
+    "added": "{{count}} kitap eklendi",
     "alreadyHave": "“{{title}}” zaten kitaplığında.",
-    "onlyPdf": "Yalnızca PDF dosyaları eklenebilir.",
+    "onlyPdf": "Yalnızca PDF ve EPUB dosyaları eklenebilir.",
     "openFailed": "Bu dosya diğer uygulamadan açılamadı.",
     "openFailed_other": "{{count}} dosya diğer uygulamadan açılamadı.",
     "importError": {
       "password": "“{{name}}” parolalı; bu henüz desteklenmiyor.",
       "invalid": "“{{name}}” PDF olarak okunamadı.",
+      "epub": "“{{name}}” EPUB olarak okunamadı. Dosya bozuk olabilir ya da burada okunamayan bir DRM korumasına sahip olabilir.",
       "engine": "PDF motoru sunucudan yüklenemedi, bu yüzden “{{name}}” okunamadı. Sayfayı yenile (Ctrl+F5); sürerse sunucudaki uygulamanın güncellenmesi gerekir."
     },
     "pages": "sayfa",
     "continue": "Okumaya devam et",
     "resume": "Devam et",
     "pageOf": "Sayfa {{n}} / {{total}}",
+    "percentRead": "%{{pct}} okundu",
     "count": "{{count}} belge",
     "count_other": "{{count}} belge",
     "emptyTitle": "Rafın boş",

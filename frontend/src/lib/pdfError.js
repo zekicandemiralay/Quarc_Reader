@@ -38,3 +38,26 @@ export function describeOpenError(err, { local = false, online = true } = {}) {
   else code = 'unknown';
   return { code, detail };
 }
+
+// The same for an EPUB. There are two ways it fails: fetching the file (`stage: 'download'` — the server's answer decides, as above)
+// and reading it (`stage: 'open'` — the file is not a readable book: damaged, or protected by DRM).
+//
+//   epub           the file could not be read as a book
+//   (and signin, gone, server, network, offline, unknown as for a PDF)
+export function describeBookError(err, { stage = 'open', local = false, online = true } = {}) {
+  const name = String(err?.name || 'Error');
+  const status = Number.isFinite(err?.status) ? err.status : err instanceof TypeError ? 0 : null; // fetch() itself failed: no answer at all
+  const detail = [name, status !== null ? `HTTP ${status}` : '', String(err?.message || '')]
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 300);
+  let code;
+  if (stage === 'open') code = 'epub';
+  else if (status === 401 || status === 403) code = 'signin';
+  else if (status === 404) code = 'gone';
+  else if (status !== null && status >= 500) code = 'server';
+  else if (status === 0) code = online ? 'network' : 'offline';
+  else if (!online) code = 'offline';
+  else code = local ? 'epub' : 'unknown';
+  return { code, detail };
+}

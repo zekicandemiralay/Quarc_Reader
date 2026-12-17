@@ -92,7 +92,7 @@ router.get('/:sha', (req, res) => {
   if (!SHA_RE.test(sha)) return res.status(400).json({ error: 'invalid hash' });
   if (!fileStore.hasFile(getDb(), req.user.id, sha)) return res.status(404).json({ error: 'not found' });
   res.sendFile(fileStore.filePath(req.user.id, sha), {
-    headers: { 'Content-Type': 'application/pdf', 'Cache-Control': 'private, max-age=31536000, immutable' },
+    headers: { 'Content-Type': fileStore.contentType(req.user.id, sha), 'Cache-Control': 'private, max-age=31536000, immutable' },
   });
 });
 

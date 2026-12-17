@@ -145,8 +145,26 @@ function totalBytes(db, userId) {
   return db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE user_id = ?').get(userId).n;
 }
 
+// What a stored file is, by its first bytes: this app keeps PDFs and EPUBs (a ZIP), and the client opens both from a blob.
+function contentType(userId, sha) {
+  const head = Buffer.alloc(4);
+  let fd;
+  try {
+    fd = fs.openSync(filePath(userId, sha), 'r');
+    fs.readSync(fd, head, 0, 4, 0);
+  } catch {
+    return 'application/octet-stream';
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  if (head.toString('latin1') === '%PDF') return 'application/pdf';
+  if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) return 'application/epub+zip';
+  return 'application/octet-stream';
+}
+
 module.exports = {
   SHA_RE,
+  contentType,
   MAX_FILE_BYTES,
   MAX_USER_BYTES,
   filePath,

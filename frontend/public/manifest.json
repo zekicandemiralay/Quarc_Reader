@@ -13,8 +13,8 @@
   "file_handlers": [
     {
       "action": "/",
-      "name": "PDF document",
-      "accept": { "application/pdf": [".pdf"] },
+      "name": "PDF document or EPUB book",
+      "accept": { "application/pdf": [".pdf"], "application/epub+zip": [".epub"] },
       "launch_type": "single-client"
     }
   ],
@@ -23,7 +23,7 @@
     "method": "POST",
     "enctype": "multipart/form-data",
     "params": {
-      "files": [{ "name": "pdf", "accept": ["application/pdf", ".pdf"] }]
+      "files": [{ "name": "pdf", "accept": ["application/pdf", "application/epub+zip", ".pdf", ".epub"] }]
     }
   }
 }

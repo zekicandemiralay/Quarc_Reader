@@ -35,6 +35,9 @@ const DEFAULTS = {
   readMode: 'ask', // 'ask' (every time a document is opened) | 'scroll' | 'book'
   pageTurn: 'swipe', // book mode: 'swipe' | 'tap' (tap the screen edges) | 'both'
   keepAwake: true, // keep the screen on (no dimming, no lock) while a document is open
+  epubFontSize: 100, // EPUB text size, in % of the book's own (see reader/epubStyles.js FONT_SIZES)
+  epubSpacing: 1.5, // EPUB line height
+  epubJustify: true, // EPUB: justified text (off: ragged right)
   findAccents: false, // find in text: false = "cay" also finds "çay"; true = accents must match
 };
 

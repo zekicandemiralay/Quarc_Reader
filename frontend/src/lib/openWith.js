@@ -1,4 +1,4 @@
-// "Open with Quarc Reader": every way a PDF can reach the app from outside ends up here as plain
+// "Open with Quarc Reader": every way a PDF (or an EPUB) can reach the app from outside ends up here as plain
 // File objects, which are handed to the library exactly like files picked with "Add PDF".
 //
 //   Android (Capacitor)  the OpenWith plugin (OpenWithPlugin.java) copies what a file manager /
@@ -16,6 +16,7 @@
 import i18n from '../i18n';
 import useIncoming from '../store/incomingStore';
 import { toast } from '../components/Toasts';
+import { mimeFor } from './bookFile';
 
 export const SHARED_CACHE = 'quarc-reader-incoming';
 
@@ -46,7 +47,8 @@ async function pullAndroid() {
     try {
       const res = await fetch(window.Capacitor.convertFileSrc(entry.path));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      files.push(new File([await res.blob()], entry.name || 'document.pdf', { type: 'application/pdf' }));
+      const name = entry.name || 'document.pdf';
+      files.push(new File([await res.blob()], name, { type: mimeFor(name) }));
     } catch {
       failed++;
     }
@@ -68,7 +70,7 @@ async function pullTauri() {
   for (const path of paths) {
     try {
       if (!read) throw new Error('no file access');
-      files.push(new File([await read(path)], baseName(path), { type: 'application/pdf' }));
+      files.push(new File([await read(path)], baseName(path), { type: mimeFor(path) }));
     } catch {
       failed++;
     }
@@ -102,7 +104,7 @@ async function pullShared() {
     try {
       const res = await cache.match(request);
       const name = decodeURIComponent(res.headers.get('X-File-Name') || '') || 'document.pdf';
-      files.push(new File([await res.blob()], name, { type: 'application/pdf' }));
+      files.push(new File([await res.blob()], name, { type: mimeFor(name) }));
     } catch {
       failed++;
     }

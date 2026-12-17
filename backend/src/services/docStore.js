@@ -9,7 +9,10 @@ const { mergeScenes, mergeById, mergeLayouts, cleanLayout } = require('./merge')
 const MAX_TITLE = 500;
 const MAX_THUMB = 80000; // characters of data URL
 const MAX_INK_BYTES = 30 * 1024 * 1024;
-const PAGE_KEY_RE = /^(p\d{1,6}|n[0-9a-zA-Z-]{4,64})$/;
+// 'p<index>' a PDF page, 'n<id>' an inserted note page, 's<index>' a section (chapter file) of an EPUB.
+const PAGE_KEY_RE = /^(p\d{1,6}|s\d{1,6}|n[0-9a-zA-Z-]{4,64})$/;
+const KINDS = ['pdf', 'epub'];
+const MAX_CFI = 2000; // characters of an EPUB reading position
 
 function parseJson(value, fallback) {
   if (value === null || value === undefined) return fallback;
@@ -77,7 +80,7 @@ function cleanDocFields(fields) {
   if (!fields || typeof fields !== 'object') return out;
   if (typeof fields.title === 'string') out.title = fields.title.slice(0, MAX_TITLE);
   if (fields.author === null || typeof fields.author === 'string') out.author = fields.author ? fields.author.slice(0, 300) : null;
-  if (fields.kind === 'pdf') out.kind = 'pdf';
+  if (KINDS.includes(fields.kind)) out.kind = fields.kind;
   if (fields.file_sha256 === null || (typeof fields.file_sha256 === 'string' && SHA_RE.test(fields.file_sha256))) out.file_sha256 = fields.file_sha256;
   if (fields.orig_sha256 === null || (typeof fields.orig_sha256 === 'string' && SHA_RE.test(fields.orig_sha256))) out.orig_sha256 = fields.orig_sha256;
   if (Number.isInteger(fields.file_size) && fields.file_size >= 0) out.file_size = fields.file_size;
@@ -93,6 +96,8 @@ function cleanDocFields(fields) {
       page: Math.max(0, Math.floor(fields.progress.page)),
       offset: Number.isFinite(fields.progress.offset) ? fields.progress.offset : 0,
       pct: Number.isFinite(fields.progress.pct) ? Math.min(1, Math.max(0, fields.progress.pct)) : 0,
+      // an EPUB is read by position in its text (a CFI), not by page: the page number is the chapter
+      ...(typeof fields.progress.cfi === 'string' && fields.progress.cfi.length <= MAX_CFI ? { cfi: fields.progress.cfi } : {}),
     };
     out.progress_at = typeof fields.progress_at === 'string' ? fields.progress_at.slice(0, 40) : new Date().toISOString();
   }

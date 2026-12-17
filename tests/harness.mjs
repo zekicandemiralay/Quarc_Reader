@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { randomBytes } from 'node:crypto';
 import { PDFDocument, PDFName, PDFString, PDFHexString, StandardFonts, rgb } from 'pdf-lib';
+import { zipSync, zlibSync, strToU8 } from 'fflate';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(here, '..');
@@ -162,6 +163,97 @@ export async function makeTestPdf({ pages = 3, title = 'Moby Dick (test)', autho
   // Ballast that no page refers to: makes the file big enough that a reader must stream it in ranges.
   if (junkBytes) doc.catalog.set(PDFName.of('QuarcBallast'), doc.context.register(doc.context.stream(randomBytes(junkBytes))));
   return Buffer.from(await doc.save({ useObjectStreams: false }));
+}
+
+// ----- an EPUB whose text we know ---------------------------------------------------------
+
+export const EPUB_TITLE = 'The Whale (test EPUB)';
+export const EPUB_CHAPTERS = ['Loomings', 'The Carpet-Bag', 'The Spouter-Inn'];
+
+// CRC-32 (what a PNG chunk is checked with).
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = (bytes) => {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+// A plain-colour PNG (the cover).
+function solidPng(w, h, [r, g, b]) {
+  const raw = new Uint8Array((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * (w * 3 + 1);
+    for (let x = 0; x < w; x++) raw.set([r, g, b], row + 1 + x * 3);
+  }
+  const chunk = (type, data) => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    out.set(strToU8(type), 4);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const v = new DataView(ihdr.buffer);
+  v.setUint32(0, w);
+  v.setUint32(4, h);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const parts = [Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlibSync(raw)), chunk('IEND', new Uint8Array())];
+  const png = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    png.set(part, at);
+    at += part.length;
+  }
+  return png;
+}
+
+// A small EPUB 3: three chapters, a table of contents, a cover. Chapter 1 carries scripts of every kind (an inline one, an
+// external one, an event handler) — a book can, and none of them may run (the page's Content-Security-Policy). Chapter 2 is long
+// (it scrolls and has several pages); chapter 3 has a word that occurs nowhere else ("quohog").
+//   `broken: true`  a zip that is not a book (no container.xml), for the import error
+export function makeTestEpub({ title = EPUB_TITLE, author = 'H. Melville', broken = false } = {}) {
+  const xhtml = (heading, body, head = '') =>
+    `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en"><head><title>${heading}</title>${head}</head><body><h1>${heading}</h1>${body}</body></html>`;
+  const ch1 = xhtml(
+    EPUB_CHAPTERS[0],
+    `<p id="p1">Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world.</p>` +
+      `<p>Visit <a id="web" href="https://example.com/whale">the whale site</a> or go to <a id="inn" href="ch3.xhtml">the inn</a>.</p>` +
+      `<img src="missing.png" alt="" onerror="document.documentElement.setAttribute('data-handler-ran','1')"/>`,
+    `<script>document.documentElement.setAttribute('data-script-ran','inline');</script><script src="ran.js"></script>`
+  );
+  const ch2 = xhtml(
+    EPUB_CHAPTERS[1],
+    Array.from({ length: 70 }, (_, i) => `<p>Paragraph ${i + 1} of the second chapter: the sea was calm and the whale was far away from every ship that day, and nobody on deck said a word.</p>`).join('')
+  );
+  const ch3 = xhtml(EPUB_CHAPTERS[2], `<p>Entering that gable-ended Spouter-Inn, you found yourself in a wide, low, straggling entry with old-fashioned wainscots. Chowder, clam or cod, but never a quohog.</p><p>The second paragraph of the inn says only that the night was long.</p>`);
+  const nav = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol>${EPUB_CHAPTERS.map((c, i) => `<li><a href="ch${i + 1}.xhtml">${c}</a></li>`).join('')}</ol></nav></body></html>`;
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:quarc-test-epub</dc:identifier><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/><item id="js" href="ran.js" media-type="text/javascript"/><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>
+<spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine>
+</package>`;
+  const container = `<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+  const files = broken
+    ? { mimetype: [strToU8('application/epub+zip'), { level: 0 }], 'readme.txt': strToU8('not a book') }
+    : {
+        mimetype: [strToU8('application/epub+zip'), { level: 0 }], // first, and stored: how an EPUB says what it is
+        'META-INF/container.xml': strToU8(container),
+        'OEBPS/content.opf': strToU8(opf),
+        'OEBPS/nav.xhtml': strToU8(nav),
+        'OEBPS/ch1.xhtml': strToU8(ch1),
+        'OEBPS/ch2.xhtml': strToU8(ch2),
+        'OEBPS/ch3.xhtml': strToU8(ch3),
+        'OEBPS/ran.js': strToU8("document.documentElement.setAttribute('data-ext-ran','1');"),
+        'OEBPS/cover.png': solidPng(60, 90, [90, 40, 120]),
+      };
+  return Buffer.from(zipSync(files));
 }
 
 export function writePdf(name, bytes) {
