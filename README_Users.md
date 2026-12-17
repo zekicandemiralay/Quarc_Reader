@@ -87,9 +87,11 @@ opens, where you left off.
 An EPUB is read in the same screen, but it is not a fixed page: the text flows to fit your screen. So there is no pencil on an
 EPUB — you highlight text and write notes instead (and there are no note pages).
 
-- **Scroll or book?** The same question as for a PDF. In **scroll** the chapter is one long page: scroll to the end and on, and the
-  next chapter follows. In **book** it is one page (or two side by side on a wide screen) at a time: swipe, tap the edge, or use the
-  arrow keys.
+- **Scroll or book?** The same question as for a PDF. In **scroll** the whole book is one long scroll: each chapter is a sheet of
+  paper on the desk, with a gap between them like the pages of a PDF, and the next one is already there when you get to the end of
+  a chapter — wheel, finger, scroll bar, Space / Page Down, Home / End all just keep going. In **book** it is one page (or two
+  side by side on a wide screen) at a time: swipe, tap the edge, or use the arrow keys. Changing between them (View menu) keeps
+  your place; going from book back to scroll opens at the top of the page you were on.
 - **Where am I?** The bar at the bottom shows the chapter and how far through the book you are; drag it to go anywhere. The
   **contents** button (top) lists the chapters.
 - **Make it comfortable:** **View** (top right) has the paper (sepia, white, dark), the **text size**, the line spacing and

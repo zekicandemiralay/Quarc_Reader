@@ -45,6 +45,7 @@ async function main() {
     commentsPdfPath: writePdf('test-comments.pdf', await makeTestPdf({ comments: true })),
     epubPath: writePdf('test.epub', makeTestEpub()),
     brokenEpubPath: writePdf('test-broken.epub', makeTestEpub({ broken: true })),
+    longEpubPath: writePdf('test-long.epub', makeTestEpub({ extra: 9 })), // twelve chapters
   };
 
   try {
@@ -73,6 +74,7 @@ async function main() {
       ['barcolours', scenarioScrollbarColours],
       ['epub', scenarioEpub],
       ['epubcloud', scenarioEpubCloud],
+      ['epubscroll', scenarioEpubScroll],
       ['library', scenarioLibrary],
       ['big', scenarioBig],
     ];
@@ -3252,46 +3254,82 @@ const cardTitles = (page) => page.$$eval('main p.line-clamp-2', (els) => els.map
 const clickTab = (page, label) => page.evaluate((l) => [...document.querySelectorAll('nav button')].find((b) => b.innerText.startsWith(l))?.click(), label);
 
 // --------------------------------------------------------------------------------------------------
-// EPUB. The chapters are frames of their own (blob: pages inside the reader), so they are driven through puppeteer's frames.
+// EPUB. The chapters are frames of their own (blob: pages inside the reader), so they are driven through puppeteer's frames. Scrolled, the
+// reader keeps several chapters at once (the one being read and its neighbours), so "the chapter" is whichever frame has the words, and
+// "shown" means on the screen, between the bars.
 
-const sectionFrame = (page) => page.frames().find((f) => f.url().startsWith('blob:'));
-const frameText = async (page) => (await sectionFrame(page)?.evaluate(() => document.body?.innerText || '').catch(() => '')) || '';
-const frameHas = async (page, text) => (await frameText(page)).includes(text);
+const blobFrames = (page) => page.frames().filter((f) => !f.detached && f.url().startsWith('blob:'));
+// Asks a chapter's frame something; null when it is gone (a chapter's view is replaced when it is reused for another chapter, so a frame can
+// go away between listing the frames and asking one — and puppeteer throws for a detached frame before it returns a promise).
+const askFrame = async (f, fn, ...args) => {
+  try {
+    return await f.evaluate(fn, ...args);
+  } catch {
+    return null;
+  }
+};
+// Any one chapter's frame: for what is the same in all of them (their styles, how they are laid out).
+const sectionFrame = (page) => blobFrames(page)[0];
+// The frame of the chapter that has `needle` in it.
+async function frameWith(page, needle) {
+  for (const f of blobFrames(page)) if (await askFrame(f, (n) => (document.body?.innerText || '').includes(n), needle)) return f;
+  return null;
+}
+
+// Where `needle` is (in the coordinates of the page; in whichever chapter has it), whether that is on the screen, and — with `select` —
+// selected as the person would with the mouse.
+async function inChapter(page, needle, select = false) {
+  let first = null;
+  for (const f of blobFrames(page)) {
+    const found = await askFrame(f, 
+        (needle, select) => {
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          const fr = frameElement.getBoundingClientRect();
+          const top = window.top;
+          let any = null;
+          // every occurrence (a word like "Paragraph" is in a chapter many times): the first one on the screen, else the first at all
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            for (let i = n.data.indexOf(needle); i >= 0; i = n.data.indexOf(needle, i + 1)) {
+              const range = document.createRange();
+              range.setStart(n, i);
+              range.setEnd(n, i + needle.length);
+              const b = range.getBoundingClientRect();
+              const r = { x: fr.left + b.left, y: fr.top + b.top, w: b.width, h: b.height };
+              r.visible = r.y + r.h > 56 && r.y < top.innerHeight - 56 && r.x + r.w > 0 && r.x < top.innerWidth;
+              if (!any) any = { r, range };
+              if (r.visible) {
+                any = { r, range };
+                break;
+              }
+            }
+            if (any?.r.visible) break;
+          }
+          if (!any) return null;
+          if (select) {
+            const sel = getSelection();
+            sel.removeAllRanges();
+            sel.addRange(any.range);
+          }
+          return any.r;
+        },
+        needle,
+        select
+      );
+    if (found?.visible) return found;
+    if (found && !first) first = found;
+  }
+  return first;
+}
+const selectInChapter = (page, needle) => inChapter(page, needle, true);
+const whereInChapter = (page, needle) => inChapter(page, needle, false);
+const frameHas = async (page, text) => !!(await inChapter(page, text))?.visible;
 
 async function epubReady(page, needle = 'Ishmael') {
   await page.waitForFunction(() => location.pathname.startsWith('/read/'), { timeout: 30000 });
-  await page.waitForSelector('foliate-view', { timeout: 20000 });
+  await page.waitForSelector('foliate-view, .epub-flow', { timeout: 20000 });
   await waitUntil(() => frameHas(page, needle), { timeout: 30000, label: `the chapter with "${needle}" to be shown` });
   await sleep(500);
 }
-
-// Where `needle` is on screen (inside the chapter's frame), and — with `select` — selected as the person would with the mouse.
-const inChapter = (page, needle, select = false) =>
-  sectionFrame(page).evaluate(
-    (needle, select) => {
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        const i = n.data.indexOf(needle);
-        if (i < 0) continue;
-        const range = document.createRange();
-        range.setStart(n, i);
-        range.setEnd(n, i + needle.length);
-        if (select) {
-          const sel = getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-        const b = range.getBoundingClientRect();
-        const f = frameElement.getBoundingClientRect();
-        return { x: f.left + b.left, y: f.top + b.top, w: b.width, h: b.height };
-      }
-      return null;
-    },
-    needle,
-    select
-  );
-const selectInChapter = (page, needle) => inChapter(page, needle, true);
-const whereInChapter = (page, needle) => inChapter(page, needle, false);
 
 // The least-white pixel along the bottom edge of a rectangle (under the letters, where a highlight shows and the text does not).
 async function tintBelow(page, r) {
@@ -3305,18 +3343,22 @@ async function tintBelow(page, r) {
 
 // The number of the first "Paragraph N" of chapter 2 that is on screen (in either mode: in book mode the chapter is a row of columns
 // that is moved sideways, so "on screen" is measured against the window).
-const firstVisibleParagraph = (page) =>
-  sectionFrame(page)
-    .evaluate(() => {
-      const f = frameElement.getBoundingClientRect();
-      for (const p of document.querySelectorAll('p')) {
-        const r = p.getBoundingClientRect();
-        const x = f.left + r.left;
-        if (r.bottom + f.top > 60 && x >= -2 && x < window.top.innerWidth) return Number((/^Paragraph (\d+)/.exec(p.textContent) || [])[1]) || null;
-      }
-      return null;
-    })
-    .catch(() => null);
+async function firstVisibleParagraph(page) {
+  for (const f of blobFrames(page)) {
+    const n = await askFrame(f, () => {
+        const fr = frameElement.getBoundingClientRect();
+        if (fr.height === 0) return null; // (a view that is not on show)
+        for (const p of document.querySelectorAll('p')) {
+          const r = p.getBoundingClientRect();
+          const x = fr.left + r.left;
+          if (r.bottom + fr.top > 60 && r.top + fr.top < window.top.innerHeight && x >= -2 && x < window.top.innerWidth) return Number((/^Paragraph (\d+)/.exec(p.textContent) || [])[1]) || null;
+        }
+        return null;
+      });
+    if (n) return n;
+  }
+  return null;
+}
 
 const epubMarks = async (page) => ((await dumpDb(page)).ann || []).flatMap((r) => JSON.parse(r.marks_json).map((m) => ({ ...m, page_key: r.page_key })));
 const epubDoc = async (page) => (await dumpDb(page)).docs?.[0];
@@ -3361,7 +3403,7 @@ async function scenarioEpub(browser, state) {
   check('the reader shows the title and where we are', /The Whale/.test(await page.$eval('[data-testid="epub-header"]', (el) => el.innerText)) && /\d+%/.test(await page.$eval('[data-testid="epub-position"]', (el) => el.innerText)));
 
   // The book's own scripts must not run (this is the reason the page has a Content-Security-Policy).
-  const ran = await sectionFrame(page).evaluate(() => ({ inline: document.documentElement.getAttribute('data-script-ran'), ext: document.documentElement.getAttribute('data-ext-ran'), handler: document.documentElement.getAttribute('data-handler-ran') }));
+  const ran = await (await frameWith(page, 'Call me Ishmael')).evaluate(() => ({ inline: document.documentElement.getAttribute('data-script-ran'), ext: document.documentElement.getAttribute('data-ext-ran'), handler: document.documentElement.getAttribute('data-handler-ran') }));
   check("the book's own scripts do not run (inline, external and event handlers)", !ran.inline && !ran.ext && !ran.handler, JSON.stringify(ran));
   check('...the browser said so', consoleErrors.some((e) => /Content Security Policy/i.test(e)), consoleErrors.slice(0, 3).join(' | '));
   const csp = await page.$eval('meta[http-equiv="Content-Security-Policy"]', (el) => el.content).catch(() => '');
@@ -3618,9 +3660,14 @@ async function scenarioEpubCloud(browser, state) {
   await epubReady(B, 'quohog');
   check('device B opens it where device A left off (chapter 3)', await frameHas(B, 'quohog'));
   check('with caching off, device B keeps no copy of the file', ((await dumpDb(B)).blobs || []).length === 0);
-  await sleep(800);
-  const hl = await whereInChapter(B, 'Chowder, clam or cod');
-  const px = await tintBelow(B, hl);
+  // (the reader is still settling for a moment after opening: the neighbours load, the view is re-anchored — so measure until it shows)
+  let px = [255, 255, 255];
+  await waitUntil(async () => {
+    const hl = await whereInChapter(B, 'Chowder, clam or cod');
+    if (!hl?.visible) return false;
+    px = await tintBelow(B, hl);
+    return px[2] < 235;
+  }, { timeout: 8000, label: "device A's highlight to be drawn on device B" }).catch(() => {});
   check("device A's highlight is on device B's page", px[2] < 235, `${px}`);
   await shot(B, '65-epub-device-b');
 
@@ -3639,6 +3686,218 @@ async function scenarioEpubCloud(browser, state) {
   check('no page errors on either device', errorsA.length + errorsB.length === 0, [...errorsA, ...errorsB].join('\n'));
   await ctxA.close();
   await ctxB.close();
+}
+
+// The continuous scroll of an EPUB: the whole book is one long scroll, each chapter a sheet on the desk (like a PDF's pages), however many
+// chapters there are; only a few are kept in memory at once.
+
+// The ordinal (1 = chapter 4's first paragraph …) of the first paragraph of the long book's extra chapters that is on the screen.
+async function firstVisibleExtra(page) {
+  const found = [];
+  for (const f of blobFrames(page)) {
+    const n = await askFrame(f, () => {
+        const fr = frameElement.getBoundingClientRect();
+        if (fr.height === 0) return null;
+        for (const p of document.querySelectorAll('p')) {
+          const r = p.getBoundingClientRect();
+          const x = fr.left + r.left;
+          if (r.top + fr.top > 56 && r.bottom + fr.top < window.top.innerHeight - 56 && x >= -2 && x < window.top.innerWidth) {
+            const m = /^Extra chapter (\d+), paragraph (\d+):/.exec(p.textContent);
+            return m ? { ch: Number(m[1]), p: Number(m[2]) } : null;
+          }
+        }
+        return null;
+      });
+    if (n) found.push((n.ch - 4) * 14 + n.p);
+  }
+  return found.length ? Math.min(...found) : null;
+}
+const paragraphText = (ordinal) => `Extra chapter ${4 + Math.floor((ordinal - 1) / 14)}, paragraph ${((ordinal - 1) % 14) + 1}:`;
+
+// Whether any part of that paragraph is on the screen (in a page of book mode it may begin on the page before).
+async function paragraphShown(page, ordinal) {
+  const start = paragraphText(ordinal);
+  for (const f of blobFrames(page)) {
+    const shown = await askFrame(f, (start) => {
+        const fr = frameElement.getBoundingClientRect();
+        for (const p of document.querySelectorAll('p')) {
+          if (!p.textContent.startsWith(start)) continue;
+          for (const r of p.getClientRects()) {
+            const x = fr.left + r.left;
+            const y = fr.top + r.top;
+            if (r.height > 0 && y + r.height > 56 && y < window.top.innerHeight - 56 && x + r.width > 0 && x < window.top.innerWidth) return true;
+          }
+        }
+        return false;
+      }, start)
+      .catch(() => false);
+    if (shown) return true;
+  }
+  return false;
+}
+
+// The text of the first paragraph on the screen, whichever chapter it is in: what the reader is looking at.
+async function topParagraph(page) {
+  let best = null;
+  for (const f of blobFrames(page)) {
+    const found = await askFrame(f, () => {
+        const fr = frameElement.getBoundingClientRect();
+        if (fr.height === 0) return null;
+        for (const p of document.querySelectorAll('p')) {
+          const r = p.getBoundingClientRect();
+          const y = fr.top + r.top;
+          if (y + r.height > 56 && y < window.top.innerHeight - 56) return { y, text: p.textContent.slice(0, 40) };
+        }
+        return null;
+      });
+    if (found && (!best || found.y < best.y)) best = found;
+  }
+  return best?.text ?? null;
+}
+
+async function scenarioEpubScroll(browser, state) {
+  section('An EPUB scrolls like a PDF: every chapter a sheet on the desk, one continuous scroll');
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await lightMode(page);
+  await page.setViewport({ width: 1100, height: 800 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  await login(page, 'gwen');
+  await chooseOnImport(page, state.longEpubPath, 'device only');
+  await epubReady(page);
+  await sleep(800);
+
+  const scroller = () =>
+    page.evaluate(() => {
+      const sc = document.querySelector('.epub-flow');
+      return sc ? { top: Math.round(sc.scrollTop), height: sc.scrollHeight, client: sc.clientHeight } : null;
+    });
+  const label = () => page.$eval('[data-testid="epub-chapter"]', (el) => el.innerText).catch(() => '');
+  const percent = () => page.$eval('[data-testid="epub-position"]', (el) => parseInt(el.innerText, 10)).catch(() => -1);
+  const sheets = () =>
+    page.evaluate(() => {
+      const sc = document.querySelector('.epub-flow');
+      return [...sc.querySelectorAll(':scope > div > div')]
+        .filter((w) => w.offsetHeight > 100)
+        .map((w) => {
+          const r = w.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        });
+    });
+
+  // the sheets are told apart: the desk shows between them and at their sides
+  const s0 = await sheets();
+  check('the chapters are sheets of their own, with the next one already in place', s0.length >= 2, String(s0.length));
+  const gap = s0[1].top - s0[0].bottom;
+  check('there is a gap between two chapters', gap >= 12, `${gap}px`);
+  const mid = (s0[0].left + s0[0].right) / 2;
+  const onSheet = await screenPixel(page, s0[0].left + 8, s0[0].top + 100);
+  const inGap = await screenPixel(page, mid, (s0[0].bottom + s0[1].top) / 2);
+  const besideSheet = await screenPixel(page, Math.max(4, s0[0].left - 14), s0[0].top + 100);
+  const away = Math.max(...onSheet.map((v, i) => Math.abs(v - inGap[i])));
+  check('the gap is the desk (a different colour from the paper) and the sheet is paper', away >= 12 && onSheet[2] > 240, `sheet ${onSheet} gap ${inGap}`);
+  check('the desk also shows at the sides of a sheet', Math.max(...inGap.map((v, i) => Math.abs(v - besideSheet[i]))) <= 14, `gap ${inGap} side ${besideSheet}`);
+  await shot(page, '67-epub-sheets');
+
+  // the wheel never stops at the end of a chapter, and only a few chapters are kept at once
+  await page.mouse.move(550, 420);
+  // (the scroll position itself is no measure: it drops by the height of a chapter that is let go above the screen — the text on the
+  // screen is: it has to be new after every turn of the wheel)
+  let seen = await topParagraph(page);
+  let stalls = 0;
+  let maxFrames = 0;
+  const labels = new Set([await label()]);
+  for (let i = 0; i < 34; i++) {
+    await page.mouse.wheel({ deltaY: 300 });
+    await sleep(110);
+    const now = await topParagraph(page);
+    if (now === seen) stalls++;
+    seen = now;
+    maxFrames = Math.max(maxFrames, blobFrames(page).length);
+    labels.add(await label());
+  }
+  await sleep(700);
+  const afterWheel = await scroller();
+  const pctAfterWheel = await percent();
+  check('the wheel scrolls on across the chapter boundaries without stopping', stalls === 0 && pctAfterWheel >= 60, `${stalls} stalls, ${pctAfterWheel}%`);
+  check('the chapter shown in the bar follows the reading', labels.size >= 4, [...labels].join(' | '));
+  check('only a few chapters are kept in memory (not the whole book)', maxFrames >= 2 && maxFrames <= 6, `${maxFrames} frames`);
+  check('the progress follows the scroll', pctAfterWheel > 40 && pctAfterWheel < 100, `${pctAfterWheel}%`);
+  await shot(page, '68-epub-scrolled');
+
+  // going back up works the same way
+  for (let i = 0; i < 12; i++) {
+    await page.mouse.wheel({ deltaY: -300 });
+    await sleep(110);
+  }
+  await sleep(500);
+  const pctUp = await percent();
+  check('scrolling back up crosses chapters too', pctUp <= pctAfterWheel - 15, `${pctAfterWheel}% -> ${pctUp}%`);
+
+  // the keys
+  await page.keyboard.press('End');
+  await waitUntil(async () => (await percent()) === 100, { timeout: 8000, label: 'the end of the book' }).catch(() => {});
+  check('End goes to the end of the book (100%, the last chapter)', (await percent()) === 100 && (await label()) === 'Chapter 12', `${await percent()}% ${await label()}`);
+  const endScroll = await scroller();
+  check('the last screen can be read to the bottom', endScroll.top + endScroll.client >= endScroll.height - 4, JSON.stringify(endScroll));
+  await page.keyboard.press('Home');
+  await waitUntil(async () => (await scroller()).top < 4 && (await label()) === EPUB_CHAPTERS[0], { timeout: 8000, label: 'the start of the book' }).catch(() => {});
+  const home = { top: (await scroller()).top, pct: await percent(), name: await label() };
+  check('Home goes back to the start of the book', home.top < 4 && home.pct <= 8 && home.name === EPUB_CHAPTERS[0], JSON.stringify(home));
+  const before = (await scroller()).top;
+  await page.keyboard.press('PageDown');
+  await sleep(900);
+  const stepped = (await scroller()).top - before;
+  check('Page Down moves by about a screen', stepped >= 600 && stepped <= 780, `${stepped}px`);
+
+  // a jump through the contents: the chapter is put at the top and stays there while its neighbours are loaded around it
+  await page.click('[data-testid="epub-contents-btn"]');
+  await page.waitForSelector('[data-testid="epub-toc-item"]');
+  await page.evaluate(() => [...document.querySelectorAll('[data-testid="epub-toc-item"]')][9].click());
+  await waitUntil(() => frameHas(page, 'Extra chapter 10, paragraph 1:'), { timeout: 10000, label: 'chapter 10' });
+  await page.click('[data-testid="epub-contents-btn"]');
+  await sleep(250);
+  const y1 = (await whereInChapter(page, 'Extra chapter 10, paragraph 1:'))?.y;
+  await sleep(1800);
+  const y2 = (await whereInChapter(page, 'Extra chapter 10, paragraph 1:'))?.y;
+  check('a jump to a far chapter shows it at the top, and the text does not move when its neighbours load', y1 > 0 && y1 < 200 && Math.abs(y1 - y2) < 2, `${y1} -> ${y2}`);
+  check('...and the bar names that chapter', (await label()) === 'Chapter 10', await label());
+
+  // the place survives a change of text size, of window width and of reading style
+  await page.mouse.move(550, 420);
+  await page.mouse.wheel({ deltaY: 500 });
+  await sleep(700);
+  const spot = await firstVisibleExtra(page);
+  check('a place in the middle of a chapter is on the screen', spot >= 6 * 14 + 1, String(spot));
+  await page.click('[data-testid="epub-view-btn"]');
+  await page.waitForSelector('[data-testid="epub-font-larger"]');
+  await page.click('[data-testid="epub-font-larger"]');
+  await page.click('[data-testid="epub-font-larger"]');
+  await sleep(1500);
+  const largerSpot = await firstVisibleExtra(page);
+  check('a larger text size keeps the reader at the same words', Math.abs(largerSpot - spot) <= 2, `${spot} -> ${largerSpot}`);
+  await page.setViewport({ width: 760, height: 800 });
+  await sleep(1500);
+  const narrowSpot = await firstVisibleExtra(page);
+  check('a narrower window keeps the reader at the same words', Math.abs(narrowSpot - largerSpot) <= 2, `${largerSpot} -> ${narrowSpot}`);
+  await page.setViewport({ width: 1100, height: 800 });
+  await sleep(1200);
+  const wideSpot = await firstVisibleExtra(page);
+  check('and so does a wider one', Math.abs(wideSpot - narrowSpot) <= 2, `${narrowSpot} -> ${wideSpot}`);
+
+  await clickButtonText(page, 'Book');
+  await sleep(1500);
+  await page.keyboard.press('Escape');
+  // (the place is the line at the top of the screen — the paragraph above the first whole one — and the page that has it is shown)
+  check('book mode opens on the page with those words', (await paragraphShown(page, wideSpot)) || (await paragraphShown(page, wideSpot - 1)), paragraphText(wideSpot));
+  await page.click('[data-testid="epub-view-btn"]').catch(() => {});
+  await clickButtonText(page, 'Scroll');
+  await sleep(1800);
+  // (a page is a place by its start: going back to scrolling opens at the top of the page that was open, in the same chapter)
+  check('going back to scrolling stays in the same chapter', (await label()) === 'Chapter 10' && (await frameHas(page, 'Extra chapter 10, paragraph 1:')), await label());
+  check('no page errors', pageErrors.length === 0, pageErrors.join('\n'));
+  await ctx.close();
 }
 
 async function scenarioLibrary(browser, state) {

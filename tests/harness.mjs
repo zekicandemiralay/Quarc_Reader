@@ -217,7 +217,9 @@ function solidPng(w, h, [r, g, b]) {
 // external one, an event handler) — a book can, and none of them may run (the page's Content-Security-Policy). Chapter 2 is long
 // (it scrolls and has several pages); chapter 3 has a word that occurs nowhere else ("quohog").
 //   `broken: true`  a zip that is not a book (no container.xml), for the import error
-export function makeTestEpub({ title = EPUB_TITLE, author = 'H. Melville', broken = false } = {}) {
+//   `extra: n`      n more chapters after the third ("Chapter 4" …), 14 paragraphs each: a book that does not fit in the views kept at once
+export function makeTestEpub({ title = EPUB_TITLE, author = 'H. Melville', broken = false, extra = 0 } = {}) {
+  const extraChapters = Array.from({ length: extra }, (_, i) => ({ n: i + 4, title: `Chapter ${i + 4}` }));
   const xhtml = (heading, body, head = '') =>
     `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en"><head><title>${heading}</title>${head}</head><body><h1>${heading}</h1>${body}</body></html>`;
   const ch1 = xhtml(
@@ -232,12 +234,18 @@ export function makeTestEpub({ title = EPUB_TITLE, author = 'H. Melville', broke
     Array.from({ length: 70 }, (_, i) => `<p>Paragraph ${i + 1} of the second chapter: the sea was calm and the whale was far away from every ship that day, and nobody on deck said a word.</p>`).join('')
   );
   const ch3 = xhtml(EPUB_CHAPTERS[2], `<p>Entering that gable-ended Spouter-Inn, you found yourself in a wide, low, straggling entry with old-fashioned wainscots. Chowder, clam or cod, but never a quohog.</p><p>The second paragraph of the inn says only that the night was long.</p>`);
-  const nav = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol>${EPUB_CHAPTERS.map((c, i) => `<li><a href="ch${i + 1}.xhtml">${c}</a></li>`).join('')}</ol></nav></body></html>`;
+  const more = Object.fromEntries(
+    extraChapters.map((c) => [
+      `OEBPS/ch${c.n}.xhtml`,
+      strToU8(xhtml(c.title, Array.from({ length: 14 }, (_, k) => `<p>Extra chapter ${c.n}, paragraph ${k + 1}: the harpooneers sharpened their irons while the mate counted the casks below.</p>`).join(''))),
+    ])
+  );
+  const nav = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol>${[...EPUB_CHAPTERS, ...extraChapters.map((c) => c.title)].map((c, i) => `<li><a href="ch${i + 1}.xhtml">${c}</a></li>`).join('')}</ol></nav></body></html>`;
   const opf = `<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:quarc-test-epub</dc:identifier><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>
-<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/><item id="js" href="ran.js" media-type="text/javascript"/><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>
-<spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>${extraChapters.map((c) => `<item id="ch${c.n}" href="ch${c.n}.xhtml" media-type="application/xhtml+xml"/>`).join('')}<item id="js" href="ran.js" media-type="text/javascript"/><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest>
+<spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/>${extraChapters.map((c) => `<itemref idref="ch${c.n}"/>`).join('')}</spine>
 </package>`;
   const container = `<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`;
   const files = broken
@@ -250,6 +258,7 @@ export function makeTestEpub({ title = EPUB_TITLE, author = 'H. Melville', broke
         'OEBPS/ch1.xhtml': strToU8(ch1),
         'OEBPS/ch2.xhtml': strToU8(ch2),
         'OEBPS/ch3.xhtml': strToU8(ch3),
+        ...more,
         'OEBPS/ran.js': strToU8("document.documentElement.setAttribute('data-ext-ran','1');"),
         'OEBPS/cover.png': solidPng(60, 90, [90, 40, 120]),
       };

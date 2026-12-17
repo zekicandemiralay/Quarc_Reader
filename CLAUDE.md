@@ -197,11 +197,31 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   (`rects: []` so an older app draws nothing; the overlay holds one drawing per CFI, so marking the same words again *updates* the mark).
   `SelectionBar` and `MarkPopover` are reused. **There is no ink, no note pages, no Save PDF / Replace, no share link** for an EPUB (the Library
   card hides Share; the shared view is PDF-only — a share of an EPUB is the next step; `EpubView` already has `readOnly`).
-  How it behaves: the paginator shows ONE chapter at a time (`flow` = `scrolled` | `paginated`, `margin` 60px — the title bar and bottom bar
-  float over that margin so toggling them never reflows), `next()`/`prev()` cross chapters, a wheel past the end of a chapter (scroll mode, 140 px)
-  turns it, the edges turn pages in book mode (`pageTurn`), a mouse click never hides the bars (a touch tap does). The look is `epubCss` through
+  How it behaves — **scroll mode is one continuous scroll through the whole book** (`reader/EpubFlow` in `epubFlow.js` + pure `epubFlowMath.js`,
+  unit-tested; foliate's own paginator shows only ONE chapter at a time, so scrolling stopped at each chapter end and "page separation" was
+  invisible): `EpubFlow` is an `EventTarget` that looks like a `<foliate-view>` to `EpubView` (same `open/init/goTo/goToFraction/next/prev/
+  search/addAnnotation/renderer.setStyles/getContents` and the same events) but owns a native scroller (`.epub-flow`, desk colour, scrollbar
+  hidden) holding a column of **sheets** — one per chapter, `min(100%, 900px)` wide, paper colour, shadow, `GAP` 22 px of desk between them, like
+  a PDF's pages. Each sheet is a pooled foliate view showing one chapter in `scrolled` flow with its frame set to the chapter's full height (so
+  nothing scrolls inside it and the page scroller is the only one: touch inertia, wheel, keys and the scrollbar all just work). `POOL` (6) views
+  are reused for the chapter being read, its neighbours and whatever else is within `REACH` (1.2) screens; the rest are let go (a chapter
+  that was never loaded has no height: loaded ones are measured, `ResizeObserver` follows later growth — pictures, fonts). **Rules that were
+  learnt the hard way:** (1) the text being read must not move when a sheet above it changes — `keepRef` measures the reference chapter's top
+  before/after and sets an ABSOLUTE `scrollTop` (a relative `+=` after the browser has clamped the scroll to the shorter stack, when a tall
+  chapter above is let go, lands at the top of the book: the wheel then "stalls" in a load/release loop); (2) a released view is *parked
+  laid-out off-screen* (`PARKED`), never `display:none` — foliate does not reload a view that is asked for the chapter it already has, so a
+  hidden one comes back with a zero layout and the sheet is a 121 px stub; (3) after a reflow (text size, window width, a growing chapter)
+  `captureAnchor`/`restoreAnchor` put the text that was at the top of the screen back (the anchor is not replaced while a reflow is under way
+  (`reflowing`), and is re-taken when the person moved meanwhile); (4) the last chapter gets desk after it (`tail`, `layoutTail`) so that a short
+  last chapter chosen in the contents can reach the top of the screen; (5) `fraction` (the book's progress) is the share at the BOTTOM edge of
+  the screen so the last screen reads 100 %. A hidden never-displayed `foliate-view` (the *model*) computes CFI, progress, contents item and
+  search for the whole book from the synthetic `relocate` events `EpubFlow` feeds it. `EpubView`'s `engine` is `'flow'` (scroll), `'book'`
+  (foliate paginated: pages, columns) or `'scroll'` (foliate scrolled, only for fixed-layout `pre-paginated` books — the wheel there turns the
+  chapter after `WHEEL_PAST_END` px of overscroll); a change of reading style **rebuilds the engine at `lastCfi`** (book → scroll opens at the
+  top of the page that was open: a page is a place by its start). Sheets carry `data-chapter` (what a test or a look at the page reads).
+  The edges turn pages in book mode (`pageTurn`), a mouse click never hides the bars (a touch tap does). The look is `epubCss` through
   `renderer.setStyles` (re-applied by foliate on every chapter load): paper colours from `EPUB_PAPER` (`html` gets the paper's background so a
-  short chapter and the rest of the screen are one sheet), `fontSize` % / `spacing` / `justify` from the settings (`epubFontSize`, `epubSpacing`,
+  short chapter and its sheet are one colour; the desk behind the sheets is `EPUB_DESK`, same values as `paper.js` DESK, set with `setLook`), `fontSize` % / `spacing` / `justify` from the settings (`epubFontSize`, `epubSpacing`,
   `epubJustify`; the paper is per document like a PDF's). The position is saved on every move (2.5 s debounce, **flushed on unmount** so a quick
   leave keeps it) and restored with `view.init({ lastLocation: cfi })`; `fraction` is the END of the visible text (a spread in book mode is
   longer than a screen in scroll mode: the same place reads as different percentages — compare by the words, not the %). A synced book that
@@ -218,7 +238,8 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   Consequences: **no inline `<script>` in `index.html`** (the theme bootstrap is `public/theme-init.js`) and no `eval`/inline handlers in the app.
   Scenario `epub` proves a book's inline, external and event-handler scripts do not run. (Capacitor injects its bridge before the meta, so it is
   not affected — not run on a device.) Not done: share links for an EPUB, fixed-layout EPUBs (foliate has `fixed-layout.js`, untested here), RTL
-  and vertical text (foliate supports them; not looked at), footnote pop-ups, a text-size setting per book, searching the whole library.
+  and vertical text (foliate supports them in its own views; `EpubFlow` stacks sheets top to bottom and sizes them by height, so a vertical-writing book would need
+  its own look — not done), touch scrolling on a real device (headless Chrome only), footnote pop-ups, a text-size setting per book, searching the whole library.
 - **"Open with" / share target** (`lib/openWith.js`, started from `main.jsx`): every platform hands a PDF over differently and
   ends as plain `File`s in `store/incomingStore.js`; `App.jsx` (`IncomingFiles`) brings a signed-in user to `/` and `Library`
   takes the files like "Add book" (the local/sync question, then the reader) — except that **one PDF you already have is just
@@ -304,9 +325,9 @@ tests/      browser tests: real backend + production build + headless Chrome (te
 
 ```bash
 cd backend  && npm test                  # 30 API tests (temp SQLite + data dir)
-cd frontend && npm test                  # 228 unit tests (EPUB styles/marks/file kinds/open errors, geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, i18n, shapes; i18n lists run-time key families in DYNAMIC)
+cd frontend && npm test                  # 234 unit tests (EPUB styles/marks/flow math/file kinds/open errors, geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, i18n, shapes; i18n lists run-time key families in DYNAMIC)
 cd frontend && npm run build && cd ../tests && npm install && npm test   # browser tests (screenshots -> $E2E_OUT)
-cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours epub epubcloud library big   (490 checks in all)
+cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours epub epubcloud epubscroll library big   (505 checks in all)
 cd frontend && npm run dev               # proxies /api/auth -> :3902 (quarc-auth), /api -> :3908
 ```
 

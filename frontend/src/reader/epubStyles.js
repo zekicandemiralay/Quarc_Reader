@@ -7,6 +7,9 @@ export const EPUB_PAPER = {
   dark: { bg: '#1c1a24', fg: '#e7e3ef', link: '#b9a2ff' },
 };
 
+// The desk the chapters lie on in the scrolled layout (the sheets are the paper): the same three colours as a PDF's desk (paper.js).
+export const EPUB_DESK = { white: '#e5e0d6', sepia: '#d7cab0', dark: '#0e0b14' };
+
 export const FONT_SIZES = [70, 80, 90, 100, 115, 130, 150, 175, 200]; // percent of the book's own size
 export const SPACINGS = [1.2, 1.35, 1.5, 1.7, 1.9];
 

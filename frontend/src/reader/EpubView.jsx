@@ -7,12 +7,16 @@ import { safeUrl } from './pdfLinks';
 import { History } from './history';
 import { mergeMarks, updateMark, deleteMark, activeMarks, markChanges, restoreMarks } from './marks';
 import { newEpubMark, sectionKey, sectionIndexOf } from './epubMarks';
-import { epubCss, EPUB_PAPER } from './epubStyles';
+import { epubCss, EPUB_PAPER, EPUB_DESK } from './epubStyles';
+import { EpubFlow } from './epubFlow';
 import SelectionBar from './SelectionBar';
 import MarkPopover from './MarkPopover';
 
 // The reading surface of an EPUB. foliate-js does the book (the chapters as pages of HTML in a frame, one at a time, flowing
-// as a scrolled page or in columns; CFIs; search; an overlay for highlights); this component is what the app adds around it:
+// in columns; CFIs; search; an overlay for highlights); this component is what the app adds around it. The scrolled reading is one
+// run through the whole book, chapters as sheets on a desk like a PDF's pages (epubFlow.js, made of several foliate views); the
+// book (page) reading is foliate's own view. Which one is on follows the reading style, and a change builds the other where the
+// reader is (the CFI of the last move).
 //
 //  - the paper and the text size and spacing (epubStyles.js),
 //  - where the reader is (a CFI, reported on every move) and where it opens,
@@ -45,6 +49,12 @@ export default forwardRef(function EpubView(
   const [, setTick] = useState(0);
   const [selection, setSelection] = useState(null); // { index, cfi, text, anchor }
   const [markPop, setMarkPop] = useState(null); // { key, mark, anchor }
+  const [book, setBook] = useState(null); // the opened book (foliate's), once there is one
+  const lastCfi = useRef(null); // where the reader is: what a rebuilt view opens at
+  const reported = useRef(false); // `onReady` is told once, not at every rebuild
+  // 'flow' = the continuous scroll; 'book' = pages (foliate's own view); 'scroll' = foliate's own scrolled view, for a book that has
+  // fixed pages (a comic, a magazine), which the continuous scroll does not lay out
+  const engine = mode === 'book' ? 'book' : book?.rendition?.layout === 'pre-paginated' ? 'scroll' : 'flow';
 
   // The latest props, for the handlers that live as long as the book is open.
   const live = useRef({});
@@ -66,15 +76,15 @@ export default forwardRef(function EpubView(
     saveTimer.current = setTimeout(flush, SAVE_MS);
   };
 
-  const loadedIndex = () => viewRef.current?.renderer?.getContents?.()[0]?.index;
+  const isLoaded = (index) => (viewRef.current?.renderer?.getContents?.() || []).some((c) => c.index === index);
   const annotationOf = (m) => ({ value: m.cfi, color: m.color, type: m.type, id: m.id });
 
-  // Draws the marks of one chapter in the overlay (only the chapter that is on screen has one). `before`: the list it replaces, so
+  // Draws the marks of one chapter in the overlay (only a chapter that is loaded has one). `before`: the list it replaces, so
   // that what is gone from the new one is taken off the page.
   async function redraw(key, before) {
     const view = viewRef.current;
     const index = sectionIndexOf(key);
-    if (!view || index === null || loadedIndex() !== index) return;
+    if (!view || index === null || !isLoaded(index)) return;
     const now = activeMarks(marksRef.current.get(key));
     for (const m of activeMarks(before)) if (m.cfi && !now.some((n) => n.cfi === m.cfi)) await view.deleteAnnotation(annotationOf(m)).catch(() => {});
     for (const m of now) if (m.cfi) await view.addAnnotation(annotationOf(m)).catch(() => {});
@@ -150,14 +160,27 @@ export default forwardRef(function EpubView(
     r.setAttribute('margin', '60px'); // (the bars of the screen float over this much at the top and bottom)
     r.setAttribute('gap', '6%');
   };
-  const applyStyle = () => viewRef.current?.renderer?.setStyles?.(epubCss({ paper: live.current.paper, ...live.current.textStyle }));
+  const applyStyle = () => {
+    const view = viewRef.current;
+    if (!view) return;
+    const { paper: p, textStyle: t } = live.current;
+    view.setLook?.({ sheet: (EPUB_PAPER[p] || EPUB_PAPER.white).bg, desk: EPUB_DESK[p] || EPUB_DESK.white }); // (the continuous scroll: sheets on a desk)
+    view.renderer?.setStyles?.(epubCss({ paper: p, ...t }));
+  };
 
+  // The view: foliate's own for pages (and a book of fixed pages), the continuous scroll otherwise. Built once the book is open, and
+  // again when the reading style changes (where the reader is — the CFI of the last move — is kept).
   useEffect(() => {
+    if (!book) return undefined;
     let cancelled = false;
     const host = hostRef.current;
-    const view = document.createElement('foliate-view');
-    view.style.cssText = 'display:block;width:100%;height:100%';
-    host.append(view);
+    const flowing = engine === 'flow';
+    const view = flowing ? new EpubFlow() : document.createElement('foliate-view');
+    if (flowing) host.append(view.element);
+    else {
+      view.style.cssText = 'display:block;width:100%;height:100%';
+      host.append(view);
+    }
     viewRef.current = view;
 
     const onKey = (e) => handleKey(e);
@@ -165,6 +188,7 @@ export default forwardRef(function EpubView(
 
     view.addEventListener('relocate', (e) => {
       const { fraction, cfi, section, tocItem, location, range } = e.detail;
+      if (cfi) lastCfi.current = cfi;
       live.current.onRelocate?.({ fraction, cfi, index: section?.current ?? 0, sections: section?.total ?? 0, tocItem, location, range });
     });
     view.addEventListener('create-overlay', (e) => {
@@ -179,7 +203,7 @@ export default forwardRef(function EpubView(
       const { value, index, range } = e.detail;
       const key = sectionKey(index);
       const mark = activeMarks(marksRef.current.get(key)).find((m) => m.cfi === value);
-      const doc = view.renderer?.getContents?.()[0]?.doc;
+      const doc = range?.startContainer?.ownerDocument; // (the continuous scroll has several chapters on screen: the mark's own)
       if (!mark || !doc) return;
       if (doc.getSelection?.()?.toString().trim()) return; // a drag that ended on a mark is a selection, not a tap on the mark
       lastMarkTap.current = Date.now();
@@ -217,10 +241,11 @@ export default forwardRef(function EpubView(
           if (ce.pointerType !== 'mouse') live.current.onTap?.(); // (a mouse click does not hide the bars: it is for selecting)
         }, 0);
       });
+      if (flowing) return; // (the continuous scroll has no edge between chapters)
       let acc = 0;
       let accTimer;
-      // In the scrolled layout, scrolling on past the end of a chapter turns to the next one (and back at the top): there is no
-      // other edge between chapters, and a wheel does not press a "next" button.
+      // In foliate's own scrolled layout (a book of fixed pages), scrolling on past the end of a chapter turns to the next one (and back
+      // at the top): there is no other edge between chapters, and a wheel does not press a "next" button.
       doc.addEventListener(
         'wheel',
         (we) => {
@@ -248,23 +273,21 @@ export default forwardRef(function EpubView(
 
     (async () => {
       try {
-        const book = await openBook(blob);
-        if (cancelled) {
-          book.destroy?.();
-          return;
-        }
-        bookRef.current = book;
         await view.open(book);
         if (cancelled) return;
         applyLayout();
         applyStyle();
+        const place = lastCfi.current || initialCfi || null;
         try {
-          await view.init({ lastLocation: initialCfi || null, showTextStart: !initialCfi });
+          await view.init({ lastLocation: place, showTextStart: !place });
         } catch (err) {
           console.warn('[Quarc Reader] could not return to the saved place, opening at the start', err);
           await view.init({ lastLocation: null, showTextStart: true });
         }
-        if (!cancelled) onReady?.({ book, toc: book.toc || [], metadata: book.metadata, dir: book.dir });
+        if (!cancelled && !reported.current) {
+          reported.current = true;
+          onReady?.({ book, toc: book.toc || [], metadata: book.metadata, dir: book.dir });
+        }
       } catch (err) {
         if (!cancelled) onError?.(err);
       }
@@ -280,15 +303,39 @@ export default forwardRef(function EpubView(
         /* never opened */
       }
       view.remove();
+      if (viewRef.current === view) viewRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book, engine]);
+
+  // The book itself (declared after the view, so that on the way out the view is closed before the book is let go).
+  useEffect(() => {
+    let cancelled = false;
+    reported.current = false;
+    lastCfi.current = null;
+    (async () => {
+      try {
+        const opened = await openBook(blob);
+        if (cancelled) {
+          opened.destroy?.();
+          return;
+        }
+        bookRef.current = opened;
+        setBook(opened);
+      } catch (err) {
+        if (!cancelled) onError?.(err);
+      }
+    })();
+    return () => {
+      cancelled = true;
       bookRef.current?.destroy?.();
       bookRef.current = null;
-      viewRef.current = null;
+      setBook(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blob]);
 
-  // the layout, and the look of the page, follow the settings
-  useEffect(applyLayout, [mode]);
+  // the look of the page follows the settings
   useEffect(applyStyle, [paper, textStyle?.fontSize, textStyle?.spacing, textStyle?.justify]);
 
   // ----- keys: turn the page; undo and redo ------------------------------------------------------------------------------
@@ -327,6 +374,14 @@ export default forwardRef(function EpubView(
         break;
       case 'ArrowLeft':
         if (book) view.goLeft();
+        break;
+      case 'ArrowDown':
+      case 'ArrowUp':
+        // (the continuous scroll moves by itself only when something in the reader's own page has the focus: here it is asked)
+        if (view.scrollLines) {
+          e.preventDefault();
+          view.scrollLines(e.key === 'ArrowDown' ? 1 : -1);
+        }
         break;
       case 'PageDown':
         view.next();
