@@ -1,11 +1,8 @@
 import { convertToExcalidrawElements } from '@excalidraw/excalidraw';
 import { shapeOutline } from '../lib/shapeRecognition';
-import { getCuttableOutline } from './selectionCut';
 
-// Excalidraw renders freedraw with perfect-freehand at size = strokeWidth *
-// 4.25 (confirmed in its source), so a stroke previewed at `size` screen px
-// is committed with strokeWidth = size / (4.25 * zoom).
-export const EXCALIDRAW_FREEDRAW_SIZE_FACTOR = 4.25;
+import { EXCALIDRAW_FREEDRAW_SIZE_FACTOR, eraserHits } from './eraser';
+export { EXCALIDRAW_FREEDRAW_SIZE_FACTOR, eraserHits };
 
 // Visible width (screen px) of a perfect-freehand stroke at a given
 // pressure with our STROKE_OPTIONS — measured: 2 * size * ease(0.5 - 0.6 * (0.5 - p)).
@@ -66,36 +63,4 @@ export function shapeToElements(shape, toScene, style) {
       return [];
   }
   return convertToExcalidrawElements([skeleton], { regenerateIds: true });
-}
-
-function distToSegment(p, a, b) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len2 = dx * dx + dy * dy;
-  let t = len2 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
-}
-
-// Does an eraser circle (scene coords) touch this element?
-export function eraserHits(el, p, radius) {
-  if (el.isDeleted || el.locked) return false;
-  const pad = radius + (el.strokeWidth || 1) * 2;
-  const diag = Math.hypot(el.width || 0, el.height || 0);
-  // Cheap reject on a generous box (covers any rotation).
-  const cx = el.x + (el.width || 0) / 2;
-  const cy = el.y + (el.height || 0) / 2;
-  if (Math.abs(p.x - cx) > diag / 2 + pad || Math.abs(p.y - cy) > diag / 2 + pad) return false;
-
-  const outline = getCuttableOutline(el);
-  if (!outline) {
-    // Text, images, ...: anywhere inside the box.
-    return p.x >= el.x - radius && p.x <= el.x + el.width + radius && p.y >= el.y - radius && p.y <= el.y + el.height + radius;
-  }
-  const reach = radius + (el.type === 'freedraw' ? el.strokeWidth * EXCALIDRAW_FREEDRAW_SIZE_FACTOR * 0.5 : (el.strokeWidth || 1) / 2);
-  if (outline.length === 1) return Math.hypot(p.x - outline[0].x, p.y - outline[0].y) <= reach;
-  for (let i = 1; i < outline.length; i++) {
-    if (distToSegment(p, outline[i - 1], outline[i]) <= reach) return true;
-  }
-  return false;
 }

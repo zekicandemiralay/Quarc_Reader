@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import excalidrawPerf from './excalidrawPerf.js';
 
 // /api/auth/* goes to the shared Quarc Auth service; everything else under
 // /api/* goes to this app's own backend. Mirrors how nginx splits these two
@@ -29,7 +30,7 @@ const contentSecurityPolicy = () => ({
 });
 
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicy()],
+  plugins: [excalidrawPerf(), react(), contentSecurityPolicy()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: {

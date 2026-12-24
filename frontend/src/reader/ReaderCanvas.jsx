@@ -7,7 +7,8 @@ import { strokeToPath2D, STROKE_OPTIONS } from '../lib/freehand';
 import { recognizeShape, adjustShape, shapeOutline } from '../lib/shapeRecognition';
 import useSettings from '../store/settingsStore';
 import { clipPolylineByPolygon, boundingBoxIntersectsPolygon, getCuttableOutline, cutOutline } from '../canvas/selectionCut';
-import { shapeToElements, inkWidth, eraserHits, EXCALIDRAW_FREEDRAW_SIZE_FACTOR } from '../canvas/elements';
+import { shapeToElements, inkWidth, EXCALIDRAW_FREEDRAW_SIZE_FACTOR } from '../canvas/elements';
+import { createEraser, withCompanions } from '../canvas/eraser';
 import {
   makeLayout,
   pageRect,
@@ -264,6 +265,8 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   // Text layers exist only when something needs the words: selecting, snapping a highlighter, finding.
   const textNeeded = textMode || (isDrawTool && tool === 'highlighter' && snapText && !readOnly) || findOpen || snipOn;
   const eraserOn = activeToolType === 'eraser' && !textMode && !selectionTool && !snipOn;
+  const isEraserToolRef = useRef(false);
+  isEraserToolRef.current = eraserOn;
 
   // ---------- view (scroll/zoom) + paper ----------
 
@@ -1273,11 +1276,14 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     freehand();
   }
 
-  // ---------- stylus-button eraser ----------
+  // ---------- eraser ----------
   //
-  // Like Excalidraw's own eraser: strokes touched during the gesture are
-  // shown faded, and all deleted together when the pen lifts — one undo step.
-  // Highlights the eraser passes over are removed too.
+  // Both the pen's eraser button and the dock's eraser (ours, not
+  // Excalidraw's, which is unusable on a much-written document: see
+  // canvas/eraser.js). Like Excalidraw's own: strokes touched during the
+  // gesture are shown faded, and all deleted together when the pen lifts — one
+  // undo step. The pen's button also removes highlights it passes over; the
+  // dock's eraser, as before, only ink (and a whole group at once).
 
   function eraseAt(p) {
     const api = apiRef.current;
@@ -1287,9 +1293,8 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     const zoom = st.zoom.value;
     const scene = { x: p.x / zoom - st.scrollX, y: p.y / zoom - st.scrollY };
     const radius = ERASER_RADIUS / zoom;
-    for (const el of api.getSceneElements()) {
-      if (!er.pending.has(el.id) && eraserHits(el, scene, radius)) er.pending.set(el.id, el);
-    }
+    er.eraser.touch(scene, radius, er.pending);
+    if (er.tool) return;
     const L = layoutRef.current;
     const i = pageUnder(L, scene.x, scene.y);
     if (i >= 0) {
@@ -1300,11 +1305,22 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     }
   }
 
-  function startErase(e) {
+  function startErase(e, { tool = false } = {}) {
+    const api = apiRef.current;
+    if (!api) return;
     const rect = containerRef.current.getBoundingClientRect();
     gestureRect.current = rect;
     const p = localPoint(e, rect);
-    erasing.current = { pointerId: e.pointerId, last: p, pending: new Map(), marks: new Map() };
+    erasing.current = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      tool,
+      last: p,
+      pending: new Map(),
+      marks: new Map(),
+      faded: new Map(), // element id -> its outline on screen
+      eraser: createEraser(api.getSceneElements()),
+    };
     eraserCursor.current = p;
     capture(e);
     eraseAt(p);
@@ -1324,18 +1340,25 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     scheduleOverlay();
   }
 
-  function endErase() {
-    const er = erasing.current;
+  function cancelErase() {
     erasing.current = null;
     eraserCursor.current = null;
     scheduleOverlay();
+  }
+
+  function endErase() {
+    const er = erasing.current;
+    cancelErase();
     const api = apiRef.current;
     if (!api || !er) return;
     flushPending();
     // The strokes and the highlights one swipe of the eraser removed come back together: one step.
     history.batch(() => {
       if (er.pending.size) {
-        const elements = api.getSceneElementsIncludingDeleted().map((el) => (er.pending.has(el.id) ? newElementWith(el, { isDeleted: true }) : el));
+        const all = api.getSceneElementsIncludingDeleted();
+        let ids = new Set(er.pending.keys());
+        if (er.tool) ids = withCompanions(all, ids);
+        const elements = all.map((el) => (ids.has(el.id) ? newElementWith(el, { isDeleted: true }) : el));
         api.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
         scheduleSave();
         commitInkHistory();
@@ -1352,35 +1375,46 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     });
   }
 
+  // How a touched element is faded: its outline on screen (the view can't
+  // move during the gesture, so it is worked out once).
+  function fadedShape(el, st) {
+    const zoom = st.zoom.value;
+    const path = new Path2D();
+    const outline = getCuttableOutline(el);
+    if (!outline) {
+      path.rect((el.x + st.scrollX) * zoom, (el.y + st.scrollY) * zoom, el.width * zoom, el.height * zoom);
+      return { path, width: 0 };
+    }
+    outline.forEach((pt, i) => {
+      const x = (pt.x + st.scrollX) * zoom;
+      const y = (pt.y + st.scrollY) * zoom;
+      if (i) path.lineTo(x, y);
+      else path.moveTo(x, y);
+    });
+    if (outline.length === 1) path.lineTo((outline[0].x + st.scrollX) * zoom + 0.1, (outline[0].y + st.scrollY) * zoom);
+    const w = el.type === 'freedraw' ? el.strokeWidth * EXCALIDRAW_FREEDRAW_SIZE_FACTOR * 1.6 : el.strokeWidth + 2;
+    return { path, width: w * zoom + 3 };
+  }
+
   // Fades the strokes an erase gesture has touched so far.
   function drawPendingErasure(ctx) {
     const er = erasing.current;
     const api = apiRef.current;
     if (!er?.pending.size || !api) return;
     const st = api.getAppState();
-    const zoom = st.zoom.value;
     ctx.save();
     ctx.strokeStyle = 'rgba(255,255,255,0.82)';
     ctx.fillStyle = 'rgba(255,255,255,0.82)';
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const el of er.pending.values()) {
-      const outline = getCuttableOutline(el);
-      if (!outline) {
-        ctx.fillRect((el.x + st.scrollX) * zoom, (el.y + st.scrollY) * zoom, el.width * zoom, el.height * zoom);
-        continue;
+      let shape = er.faded.get(el.id);
+      if (!shape) er.faded.set(el.id, (shape = fadedShape(el, st)));
+      if (!shape.width) ctx.fill(shape.path);
+      else {
+        ctx.lineWidth = shape.width;
+        ctx.stroke(shape.path);
       }
-      const w = el.type === 'freedraw' ? el.strokeWidth * EXCALIDRAW_FREEDRAW_SIZE_FACTOR * 1.6 : el.strokeWidth + 2;
-      ctx.lineWidth = w * zoom + 3;
-      ctx.beginPath();
-      outline.forEach((pt, i) => {
-        const x = (pt.x + st.scrollX) * zoom;
-        const y = (pt.y + st.scrollY) * zoom;
-        if (i) ctx.lineTo(x, y);
-        else ctx.moveTo(x, y);
-      });
-      if (outline.length === 1) ctx.lineTo((outline[0].x + st.scrollX) * zoom + 0.1, (outline[0].y + st.scrollY) * zoom);
-      ctx.stroke();
     }
     ctx.restore();
   }
@@ -1960,6 +1994,11 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
         startErase(e);
         return;
       }
+      if (isEraserToolRef.current && e.button === 0) {
+        consume(e);
+        startErase(e, { tool: true });
+        return;
+      }
       if (readingRef.current) {
         // The hand is in hand: the stylus moves the page, and a tap on a link opens it.
         consume(e);
@@ -1979,6 +2018,11 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
         beginPan(e);
         return;
       }
+      if (isEraserToolRef.current) {
+        consume(e);
+        startErase(e, { tool: true });
+        return;
+      }
       if (!isDrawToolRef.current) return;
       consume(e);
       startStroke(e);
@@ -1987,7 +2031,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
 
     if (e.pointerType !== 'touch') return;
     const palm =
-      (e.width > PALM_SIZE && e.height > PALM_SIZE) || drawing.current?.pointerType === 'pen' || erasing.current || Date.now() - lastPenActivity.current < PALM_WINDOW_MS;
+      (e.width > PALM_SIZE && e.height > PALM_SIZE) || drawing.current?.pointerType === 'pen' || (erasing.current && erasing.current.pointerType !== 'touch') || Date.now() - lastPenActivity.current < PALM_WINDOW_MS;
     if (palm) {
       consume(e);
       ignoredTouches.current.add(e.pointerId);
@@ -1999,6 +2043,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     if (touchPoints.current.size >= 2) {
       // The first finger was really the start of a pinch.
       if (drawing.current?.pointerType === 'touch') cancelStroke();
+      if (erasing.current?.pointerType === 'touch') cancelErase();
       touchPan.current = null;
       touchTrack.current = null;
       consume(e);
@@ -2007,11 +2052,18 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       return;
     }
 
-    if (isDrawToolRef.current || selectionToolRef.current || snipOnRef.current || readingRef.current || p.readOnly) {
+    if (isDrawToolRef.current || isEraserToolRef.current || selectionToolRef.current || snipOnRef.current || readingRef.current || p.readOnly) {
       consume(e);
       touchTrack.current = { pointerId: e.pointerId, startClientX: e.clientX, startClientY: e.clientY, consumed: true };
-      // A finger that draws still scrolls when it lands on the desk.
-      if (!(p.fingerDraws && !readingRef.current && !selectionToolRef.current && !snipOnRef.current && startStroke(e))) beginPan(e);
+      // A finger that draws (or erases) still scrolls when it lands on the desk.
+      let acting = false;
+      if (p.fingerDraws && !p.readOnly && !readingRef.current && !selectionToolRef.current && !snipOnRef.current) {
+        if (isEraserToolRef.current) {
+          startErase(e, { tool: true });
+          acting = true;
+        } else acting = startStroke(e);
+      }
+      if (!acting) beginPan(e);
       return;
     }
 
@@ -2154,7 +2206,12 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     }
     if (erasing.current && e.pointerId === erasing.current.pointerId) {
       consume(e);
-      endErase();
+      if (e.type === 'pointercancel' && e.pointerType === 'touch') cancelErase();
+      else endErase();
+      if (e.pointerType === 'touch') {
+        touchPoints.current.delete(e.pointerId);
+        touchTrack.current = null;
+      }
       return;
     }
     const pan0 = touchPan.current;

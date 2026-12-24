@@ -163,8 +163,14 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   (restores the exact view in scroll mode). Mouse/pen hover outlines the link on the overlay canvas. Not done: the destination's
   scroll position inside the page (the page top is used), links in note pages (they have none), outline/bookmark panel. Android
   `window.open` and the Tauri `shell.open` path were not run on a device.
+- **The eraser is ours, never Excalidraw's** (`canvas/eraser.js`, same file as Quarc Notes): Excalidraw's tests every element
+  for every pen movement — over a second per movement at 10,000 strokes. The dock button still selects Excalidraw's `eraser`
+  *tool*, but `handlePointerDownCapture` takes its pointers (`startErase(e, { tool: true })`): a grid of the elements built once
+  per gesture, ink only, whole groups, one undo step; the stylus button also removes highlights. With fingers scrolling, a
+  finger scrolls while the eraser is selected. Related: `excalidrawPerf.js` edits Excalidraw's build so it doesn't walk every
+  element on each redraw to find the selected ones (guarded by `test/excalidrawPerf.test.js` — check it after an upgrade).
 - **Dock: eraser and colours** (`reader/Toolbar.jsx`, `ColorPanel.jsx`, `ColorPicker.jsx`, `lib/color.js`): the eraser is a dock
-  button (Excalidraw's own eraser tool; pressing it again goes back to the pen/highlighter in `settings.tool`) and is not in the
+  button (pressing it again goes back to the pen/highlighter in `settings.tool`) and is not in the
   Tools flyout any more. The preset swatches stay inline in the dock (tests click `button[aria-label="#e03131"]`); the last circle
   (`color-more`) opens the *recent colours* — `penColorHistory` / `hlColorHistory` in the settings, newest first, 12 at most, one list
   per tool, pushed by `changePen` / `changeHighlighter` — and an in-app picker (saturation/brightness square, hue slider, hex box,
