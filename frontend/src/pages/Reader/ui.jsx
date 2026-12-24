@@ -2,6 +2,8 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CloudOff } from 'lucide-react';
 import useAuthStore from '../../store/authStore';
+import { TEXTURES, textureUrl, edgeShadow } from '../../reader/paperTexture';
+import { PAPER } from '../../reader/paper';
 
 // Small pieces both readers (the PDF's and the EPUB's) are built from.
 
@@ -48,6 +50,24 @@ export function Choice({ options, value, onChange, cols }) {
         >
           {Icon && <Icon size={15} />}
           {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// The paper textures, each shown on the colour of the paper it would lie on ('sepia' | 'white').
+export function TextureChoice({ value, paper, onChange }) {
+  const { t } = useTranslation();
+  return (
+    <div className="grid grid-cols-5 gap-1.5">
+      {TEXTURES.map((id) => (
+        <button key={id} type="button" data-testid={`texture-${id}`} aria-pressed={value === id} onClick={() => onChange(id)} className="flex min-w-0 flex-col items-center gap-1">
+          <span
+            className={`block h-11 w-full rounded-lg border ${value === id ? 'border-accent ring-2 ring-accent/50' : 'border-neutral-300 dark:border-neutral-600'}`}
+            style={{ backgroundColor: PAPER[paper] || PAPER.white, backgroundImage: textureUrl(id), backgroundSize: '160px 160px', boxShadow: edgeShadow(id) === 'none' ? undefined : edgeShadow(id).replace(/\d+px(?= rgba)/, '12px') }}
+          />
+          <span className={`w-full truncate text-center text-[11px] ${value === id ? 'font-medium text-accent-dark dark:text-accent-ring' : 'text-neutral-500'}`}>{t(`reader.textureName.${id}`)}</span>
         </button>
       ))}
     </div>

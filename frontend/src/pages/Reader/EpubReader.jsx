@@ -12,6 +12,7 @@ import { bookBlob, pdfSource, loadAnnotations, savePageAnnotations, updateDoc, s
 import { useSyncStatus } from '../../lib/sync';
 import useAuthStore from '../../store/authStore';
 import useSettings, { resolvePaper } from '../../store/settingsStore';
+import { resolveTexture } from '../../reader/paperTexture';
 import Popover, { MenuItem, MenuSeparator } from '../../components/Popover';
 import { toast } from '../../components/Toasts';
 import SyncModeDialog from '../../components/SyncModeDialog';
@@ -19,7 +20,7 @@ import ReadingStyleDialog from '../../components/ReadingStyleDialog';
 import EpubView from '../../reader/EpubView';
 import { allMarks, newBookmark, bookmarkIn } from '../../reader/epubMarks';
 import { SPACINGS, clampFontSize, clampSpacing, stepFontSize } from '../../reader/epubStyles';
-import { IconButton, Choice, Centered, Spinner, OpenError } from './ui';
+import { IconButton, Choice, TextureChoice, Centered, Spinner, OpenError } from './ui';
 
 const PROGRESS_DELAY_MS = 2500;
 const SLIDER_STEPS = 1000;
@@ -34,6 +35,7 @@ export default function EpubReader({ id }) {
   const user = useAuthStore((s) => s.user);
   const isDark = useSettings((s) => s.isDark);
   const paperMode = useSettings((s) => s.paperMode);
+  const paperTexture = useSettings((s) => s.paperTexture);
   const readMode = useSettings((s) => s.readMode);
   const pageTurn = useSettings((s) => s.pageTurn);
   const fontSize = useSettings((s) => s.epubFontSize);
@@ -72,6 +74,7 @@ export default function EpubReader({ id }) {
 
   const mode = sessionMode ?? (readMode === 'ask' ? null : readMode);
   const paper = resolvePaper(doc?.settings?.paper || paperMode, isDark);
+  const texture = resolveTexture(paperTexture, paper); // (none on dark paper)
 
   // ----- open the book --------------------------------------------------------------------------------------------
 
@@ -320,6 +323,7 @@ export default function EpubReader({ id }) {
           blob={blob}
           mode={mode}
           paper={paper}
+          texture={texture}
           textStyle={textStyle}
           pageTurn={pageTurn}
           initialCfi={startCfi}
@@ -581,6 +585,13 @@ export default function EpubReader({ id }) {
           cols={2}
         />
         <p className="mt-1.5 text-xs text-neutral-400">{t('reader.paperHint')}</p>
+
+        {paper !== 'dark' && (
+          <>
+            <div className="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-widest text-neutral-400">{t('reader.texture')}</div>
+            <TextureChoice value={texture} paper={paper} onChange={(v) => updatePrefs({ paperTexture: v })} />
+          </>
+        )}
 
         <div className="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-widest text-neutral-400">{t('epub.textSize')}</div>
         <div className="flex items-center justify-between gap-2 rounded-2xl bg-neutral-100 p-1 dark:bg-neutral-900/60">

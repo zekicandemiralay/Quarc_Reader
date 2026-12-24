@@ -31,6 +31,7 @@ import { bucketElements, signature, sceneFromRows, relayout } from './inkBuckets
 import { PdfRaster } from './pdfRaster';
 import { TextLayerManager } from './textLayers';
 import { drawPaper, drawMarks, DARK_FILTER, DESK } from './paper';
+import { resolveTexture } from './paperTexture';
 import { newMark, newSticky, STICKY_SIZE, MARK_COLORS, mergeMarks, updateMark, deleteMark, hitMark, activeMarks, markChanges, restoreMarks } from './marks';
 import { CommentIndex, applyActions, visibleComments, withAction, newReply, removedRefs, hitComment, badgeRect, isFileRef } from './pdfComments';
 import CommentPopover from './CommentPopover';
@@ -105,6 +106,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   const shapeSnap = useSettings((s) => s.shapeSnap);
   const snapText = useSettings((s) => s.snapText);
   const pageTurn = useSettings((s) => s.pageTurn);
+  const paperTexture = useSettings((s) => s.paperTexture);
   const tool = useSettings((s) => s.tool);
   const penColor = useSettings((s) => s.penColor);
   const penSize = useSettings((s) => s.penSize);
@@ -216,7 +218,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   const sizeRef = useRef({ width: 0, height: 0 });
   const gestureRect = useRef(null);
   const prefsRef = useRef({});
-  prefsRef.current = { fingerDraws, shapeSnap, snapText, pageTurn, dark, paper, mode, readOnly, tool, penColor, penSize, hlColor, hlSize };
+  prefsRef.current = { fingerDraws, shapeSnap, snapText, pageTurn, dark, paper, paperTexture, mode, readOnly, tool, penColor, penSize, hlColor, hlSize };
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const bookPageRef = useRef(0);
@@ -332,7 +334,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     // paper, their highlights, or (clipped below) their ink — may show around it.
     const book = modeRef.current === 'book';
     const onlyIndex = book ? Math.min(bookPageRef.current, L.n - 1) : undefined;
-    drawPaper(paperRef.current, view, rect, L, raster, { sepia: p.paper === 'sepia', dark: p.dark, onlyIndex });
+    drawPaper(paperRef.current, view, rect, L, raster, { sepia: p.paper === 'sepia', dark: p.dark, onlyIndex, texture: resolveTexture(p.paperTexture, p.paper) });
     drawMarks(marksCanvasRef.current, view, rect, L, marksRef.current, {
       dark: p.dark,
       hidden: false,
@@ -555,7 +557,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     scheduleSyncPaper();
     drawOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paper, mode, textNeeded, textMode]);
+  }, [paper, paperTexture, mode, textNeeded, textMode]);
 
   // Page list changes (a note page inserted or deleted here or on another
   // device): move every page's ink with its page, and forget the undo history —

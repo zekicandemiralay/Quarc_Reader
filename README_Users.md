@@ -53,6 +53,10 @@ opens, where you left off.
   (*Ask me / Scroll / Book*). The **View** menu (top right) switches style for the current reading only.
 - **Paper** is sepia by default. Pick white, dark, or "follow theme" as the default in **Settings → Reading → Paper**; the
   **View** menu changes it for one document.
+- **Paper texture:** the page is not one flat colour but has the grain of real paper. Choose **Book** (the default), **Laid** (ruled
+  like old writing paper), **Linen**, **Aged** (stains and darker edges) or **Smooth** (flat), in the **View** menu or in
+  **Settings → Reading**. It works on sepia and white paper, for PDFs and EPUBs alike; dark paper stays smooth. It is only on the
+  screen: a saved or snipped copy of the page has none.
 - Double-tap fits the page (and, on a fitted page, zooms to its width); pinch to zoom as far as you need for fine handwriting.
 - **Snip part of a page:** tap the **crop** button on the toolbar, then drag a rectangle on a page. The rest of the page dims; drag the
   handles to resize the rectangle or drag inside it to move it. **Copy image** (or **Ctrl+C**) puts a sharp picture of that part
@@ -94,7 +98,7 @@ EPUB — you highlight text and write notes instead (and there are no note pages
   your place; going from book back to scroll opens at the top of the page you were on.
 - **Where am I?** The bar at the bottom shows the chapter and how far through the book you are; drag it to go anywhere. The
   **contents** button (top) lists the chapters.
-- **Make it comfortable:** **View** (top right) has the paper (sepia, white, dark), the **text size**, the line spacing and
+- **Make it comfortable:** **View** (top right) has the paper (sepia, white, dark) and its texture, the **text size**, the line spacing and
   whether the text is justified. The text size and spacing are the same for every book; the paper is remembered per book.
 - **Find in the book:** **Ctrl+F** or the search button — every match in the book, with a bit of the sentence; tap one to go there.
 - **Highlight:** select text, then pick a colour, underline, strike through, or add a note. Tap a highlight to change it, read

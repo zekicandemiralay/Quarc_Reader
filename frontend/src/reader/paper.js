@@ -1,6 +1,7 @@
 import { pageRect, visiblePages } from './geometry';
 import { shapeMarks, markBounds } from './marks';
 import { badgeRect } from './pdfComments';
+import { drawTexture } from './paperTexture';
 
 // The paper layer: sheets with a soft shadow, the PDF page bitmaps on them,
 // ruling on note pages. Everything is drawn in LIGHT colours; dark mode is a
@@ -59,7 +60,7 @@ export function drawRuling(ctx, style, sx, sy, w, h, zoom, rect) {
 // Draws every visible page onto `canvas` (sized to the viewport, already scaled
 // for the device pixel ratio by the caller's buffer size).
 // `onlyIndex`: draw just that page (book mode shows one page at a time).
-export function drawPaper(canvas, view, rect, layout, raster, { sepia, dark, onlyIndex }) {
+export function drawPaper(canvas, view, rect, layout, raster, { sepia, dark, onlyIndex, texture = 'plain' }) {
   const dpr = window.devicePixelRatio || 1;
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -98,6 +99,7 @@ export function drawPaper(canvas, view, rect, layout, raster, { sepia, dark, onl
     } else {
       drawRuling(ctx, page.style, sx, sy, w, h, zoom, rect);
     }
+    drawTexture(ctx, texture, sx, sy, w, h, zoom); // (the paper's grain, over the page and its ruling)
   }
 }
 

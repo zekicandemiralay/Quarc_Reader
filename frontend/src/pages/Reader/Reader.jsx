@@ -32,6 +32,7 @@ import { pdfSource, loadAnnotations, savePageAnnotations, updateDoc, saveProgres
 import { useSyncStatus } from '../../lib/sync';
 import useAuthStore from '../../store/authStore';
 import useSettings, { resolvePaper } from '../../store/settingsStore';
+import { resolveTexture } from '../../reader/paperTexture';
 import Popover, { MenuItem, MenuSeparator } from '../../components/Popover';
 import { toast } from '../../components/Toasts';
 import { askConfirm } from '../../components/ConfirmDialog';
@@ -43,7 +44,7 @@ import ExportDialog from '../../components/ExportDialog';
 import SyncModeDialog from '../../components/SyncModeDialog';
 import ReadingStyleDialog from '../../components/ReadingStyleDialog';
 import EpubReader from './EpubReader';
-import { IconButton, PrimaryButton, Choice, Centered, Spinner, OpenError } from './ui';
+import { IconButton, PrimaryButton, Choice, TextureChoice, Centered, Spinner, OpenError } from './ui';
 
 const PROGRESS_DELAY_MS = 2500;
 
@@ -63,6 +64,7 @@ function Reader({ id }) {
   const user = useAuthStore((s) => s.user);
   const isDark = useSettings((s) => s.isDark);
   const paperMode = useSettings((s) => s.paperMode);
+  const paperTexture = useSettings((s) => s.paperTexture);
   const readMode = useSettings((s) => s.readMode);
   const updatePrefs = useSettings((s) => s.update);
   const syncState = useSyncStatus((s) => s.state);
@@ -538,6 +540,12 @@ function Reader({ id }) {
           cols={2}
         />
         <p className="mt-1.5 text-xs text-neutral-400">{t('reader.paperHint')}</p>
+        {paper !== 'dark' && (
+          <>
+            <div className="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-widest text-neutral-400">{t('reader.texture')}</div>
+            <TextureChoice value={resolveTexture(paperTexture, paper)} paper={paper} onChange={(v) => updatePrefs({ paperTexture: v })} />
+          </>
+        )}
         {mode === 'book' && (
           <>
             <div className="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-widest text-neutral-400">{t('reader.pageTurn')}</div>

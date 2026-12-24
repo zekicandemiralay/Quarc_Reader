@@ -9,7 +9,7 @@ Decisions made with the owner (don't re-litigate): PDF first, then EPUB (done: t
 a document is **local-only or synced, chosen per document and changeable later**; "Save PDF" keeps the original and
 exports a copy, with an explicit **Replace in library** (original kept as `orig_sha256`, revertible); share links are
 read-only for anyone who can reach the server, with a per-link choice of including annotations; note pages can be
-inserted between PDF pages; **paper is sepia by default**, and **every opening asks scroll or book** (with a "remember my
+inserted between PDF pages; **paper is sepia by default, with a book-grain texture** (the owner wants real page looks, not one flat colour), and **every opening asks scroll or book** (with a "remember my
 choice" box; Settings → Reading → Reading style = Ask me / Scroll / Book is the default, and the View menu changes the
 style for that reading only — it is not stored with the document). Adding the app to Quarc Store (SSO kit, catalog, `MIGRATION.md`) is the owner's own step —
 leave `Quarc_Store` alone and leave the `// Store` hooks (authStore, MainActivity, manifest, updateCheck) as they are.
@@ -31,6 +31,16 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   (floating dock; Excalidraw's own toolbar/menus/footer are hidden by CSS in `ReaderCanvas`) and `reader/PageBar.jsx`
   (page counter + go-to slider + zoom); `INSETS` in `geometry.js` keeps pages clear of both. Library = "continue reading"
   hero + book-cover cards (generated cloth covers when there is no thumbnail).
+- **Paper textures** (`reader/paperTexture.js`, pure + unit-tested; setting `paperTexture` `grain` (default) | `laid` | `linen` | `aged`
+  | `plain`, per device, not per document): a seamless 512 px tile of grain/fibres/stains generated from a fixed seed (no image
+  files) plus a shading at the sheet's edges, laid on with **ordinary alpha** (no blend mode, so it is cheap and identical on a canvas
+  and in CSS). PDF: `drawPaper` draws it over each page and note page as a canvas pattern fixed to the page (moves and zooms with it).
+  EPUB continuous scroll: every sheet has its own `.epub-paper` layer (above the chapter's frame, `pointer-events: none`), fed by the
+  CSS variables `--paper-tile` / `--paper-edge` that `setLook` sets; book mode / fixed layout: one layer over the screen
+  (`data-testid="epub-paper"`). **Never on dark paper** (`resolveTexture`), and never in Save PDF, snips or thumbnails. Line periods
+  must divide `TILE` or the tile shows a seam (the unit test checks every texture's edges at full size). The harness's `testDefaults`
+  injects `paperTexture: 'plain'` (pixel checks expect flat colour); scenario `texture` uses the real defaults. Picker:
+  `TextureChoice` in `pages/Reader/ui.jsx` (View menus and Settings).
 - **Reading style prompt:** `Reader.jsx` keeps a per-opening `sessionMode` (keyed by route id); `mode = sessionMode ??
   (readMode === 'ask' ? null : readMode)` and `ReaderCanvas` is not mounted until there is a mode (`ReadingStyleDialog`).
   Settings live in `localStorage` `quarc_reader_settings`; `settingsVersion` (3) resets old stored `readMode`/`paperMode`
@@ -331,9 +341,9 @@ tests/      browser tests: real backend + production build + headless Chrome (te
 
 ```bash
 cd backend  && npm test                  # 30 API tests (temp SQLite + data dir)
-cd frontend && npm test                  # 234 unit tests (EPUB styles/marks/flow math/file kinds/open errors, geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, i18n, shapes; i18n lists run-time key families in DYNAMIC)
+cd frontend && npm test                  # 244 unit tests (EPUB styles/marks/flow math/file kinds/open errors, geometry, ink, marks, export, find, snip, colour, open errors, keep-awake, undo history + ink diff, pdf links, pdf comments, start tool, scroll bar, caching rules, text wrap, paper textures, i18n, shapes; i18n lists run-time key families in DYNAMIC)
 cd frontend && npm run build && cd ../tests && npm install && npm test   # browser tests (screenshots -> $E2E_OUT)
-cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours epub epubcloud epubscroll library big   (505 checks in all)
+cd tests && node e2e.mjs reading         # one scenario: local cloud marks export share reading style openwith find mime errors awake dock snip pen tools undo links comments hand scrollbar barcolours epub epubcloud epubscroll texture library big   (529 checks in all)
 cd frontend && npm run dev               # proxies /api/auth -> :3902 (quarc-auth), /api -> :3908
 ```
 

@@ -8,6 +8,7 @@ import { History } from './history';
 import { mergeMarks, updateMark, deleteMark, activeMarks, markChanges, restoreMarks } from './marks';
 import { newEpubMark, sectionKey, sectionIndexOf } from './epubMarks';
 import { epubCss, EPUB_PAPER, EPUB_DESK } from './epubStyles';
+import { textureUrl, edgeShadow } from './paperTexture';
 import { EpubFlow } from './epubFlow';
 import SelectionBar from './SelectionBar';
 import MarkPopover from './MarkPopover';
@@ -32,7 +33,7 @@ const WHEEL_PAST_END = 140; // px of wheel past the end of a chapter that turn t
 const DRAW = { hl: Overlayer.highlight, ul: Overlayer.underline, st: Overlayer.strikethrough };
 
 export default forwardRef(function EpubView(
-  { blob, mode, paper, textStyle, pageTurn = 'swipe', initialCfi, marks: initialMarks, readOnly = false, onSavePage, onRelocate, onReady, onError, onMarksChange, onTap, onFind },
+  { blob, mode, paper, texture = 'plain', textStyle, pageTurn = 'swipe', initialCfi, marks: initialMarks, readOnly = false, onSavePage, onRelocate, onReady, onError, onMarksChange, onTap, onFind },
   ref
 ) {
   const hostRef = useRef(null);
@@ -58,7 +59,7 @@ export default forwardRef(function EpubView(
 
   // The latest props, for the handlers that live as long as the book is open.
   const live = useRef({});
-  live.current = { mode, paper, textStyle, pageTurn, onRelocate, onSavePage, onMarksChange, onTap, onFind, readOnly };
+  live.current = { mode, paper, texture, textStyle, pageTurn, onRelocate, onSavePage, onMarksChange, onTap, onFind, readOnly };
   const lastMarkTap = useRef(0);
   const selectionRef = useRef(null);
   selectionRef.current = selection;
@@ -163,8 +164,9 @@ export default forwardRef(function EpubView(
   const applyStyle = () => {
     const view = viewRef.current;
     if (!view) return;
-    const { paper: p, textStyle: t } = live.current;
-    view.setLook?.({ sheet: (EPUB_PAPER[p] || EPUB_PAPER.white).bg, desk: EPUB_DESK[p] || EPUB_DESK.white }); // (the continuous scroll: sheets on a desk)
+    const { paper: p, texture: grain, textStyle: t } = live.current;
+    // (the continuous scroll: sheets on a desk, each with its own paper layer)
+    view.setLook?.({ sheet: (EPUB_PAPER[p] || EPUB_PAPER.white).bg, desk: EPUB_DESK[p] || EPUB_DESK.white, tile: textureUrl(grain), edge: edgeShadow(grain) });
     view.renderer?.setStyles?.(epubCss({ paper: p, ...t }));
   };
 
@@ -336,7 +338,7 @@ export default forwardRef(function EpubView(
   }, [blob]);
 
   // the look of the page follows the settings
-  useEffect(applyStyle, [paper, textStyle?.fontSize, textStyle?.spacing, textStyle?.justify]);
+  useEffect(applyStyle, [paper, texture, textStyle?.fontSize, textStyle?.spacing, textStyle?.justify]);
 
   // ----- keys: turn the page; undo and redo ------------------------------------------------------------------------------
 
@@ -450,6 +452,11 @@ export default forwardRef(function EpubView(
   return (
     <div ref={containerRef} data-testid="epub-view" className="absolute inset-0 overflow-hidden" style={{ backgroundColor: bg }}>
       <div ref={hostRef} className="absolute inset-0" />
+      {/* one page at a time (and fixed pages): the screen is the sheet, so the paper lies over all of it. The continuous scroll gives
+          each of its sheets a layer of its own, which moves with it. */}
+      {engine !== 'flow' && texture !== 'plain' && (
+        <div data-testid="epub-paper" className="pointer-events-none absolute inset-0" style={{ backgroundImage: textureUrl(texture), backgroundSize: '384px 384px', boxShadow: edgeShadow(texture) }} />
+      )}
       {selection && !readOnly && (
         <SelectionBar anchor={selection.anchor} container={containerRef.current} defaultColor={undefined} onMark={markSelection} onCopy={copySelection} onClose={clearSelection} />
       )}

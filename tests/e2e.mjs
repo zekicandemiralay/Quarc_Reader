@@ -75,6 +75,7 @@ async function main() {
       ['epub', scenarioEpub],
       ['epubcloud', scenarioEpubCloud],
       ['epubscroll', scenarioEpubScroll],
+      ['texture', scenarioTexture],
       ['library', scenarioLibrary],
       ['big', scenarioBig],
     ];
@@ -3896,6 +3897,157 @@ async function scenarioEpubScroll(browser, state) {
   await sleep(1800);
   // (a page is a place by its start: going back to scrolling opens at the top of the page that was open, in the same chapter)
   check('going back to scrolling stays in the same chapter', (await label()) === 'Chapter 10' && (await frameHas(page, 'Extra chapter 10, paragraph 1:')), await label());
+  check('no page errors', pageErrors.length === 0, pageErrors.join('\n'));
+  await ctx.close();
+}
+
+// What the paper looks like: a texture over its colour, sepia with a book grain by default.
+
+// The colours of a rectangle of what is on screen: the average, and how much it varies (the standard deviation of the brightness).
+async function regionStats(page, x, y, width, height) {
+  const b64 = await page.screenshot({ clip: { x: Math.round(x), y: Math.round(y), width, height }, encoding: 'base64' });
+  return page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const g = canvas.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const px = g.getImageData(0, 0, img.width, img.height).data;
+    const n = img.width * img.height;
+    const mean = [0, 0, 0];
+    const light = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 3; c++) mean[c] += px[i * 4 + c] / n;
+      light[i] = (px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2]) / 3;
+    }
+    const avg = light.reduce((a, v) => a + v, 0) / n;
+    const spread = Math.sqrt(light.reduce((a, v) => a + (v - avg) ** 2, 0) / n);
+    return { mean: mean.map(Math.round), spread: Number(spread.toFixed(2)), light: [...light] };
+  }, b64);
+}
+const near = (a, b, by) => a.every((v, i) => Math.abs(v - b[i]) <= by);
+const apart = (a, b) => a.light.reduce((sum, v, i) => sum + Math.abs(v - b.light[i]), 0) / a.light.length;
+
+async function scenarioTexture(browser, state) {
+  section('Paper textures: a real page, not one flat colour');
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await page.setViewport({ width: 1100, height: 800 });
+  await lightMode(page, { defaults: false });
+  // only what is about reading: the paper is the app's own default
+  await page.evaluateOnNewDocument(() => {
+    if (!localStorage.getItem('quarc_reader_settings')) localStorage.setItem('quarc_reader_settings', JSON.stringify({ settingsVersion: 3, readMode: 'scroll', startTool: 'pen' }));
+  });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('quarc_reader_settings')));
+  const openPicker = async (button) => {
+    if (!(await page.$('[data-testid="texture-grain"]'))) await page.click(button);
+    await page.waitForSelector('[data-testid="texture-grain"]', { timeout: 5000 });
+  };
+  const choose = async (button, id) => {
+    await openPicker(button);
+    await page.click(`[data-testid="texture-${id}"]`);
+    await sleep(500);
+    await page.click(button); // close the menu: it lies over the page
+    await sleep(400);
+  };
+  const VIEW = 'button[aria-label="View"]';
+  const blank = () => regionStats(page, 200, 620, 240, 90); // an empty part of the first page
+
+  await login(page, 'tess');
+  await chooseOnImport(page, state.pdfPath, 'device only');
+  await readerReady(page);
+  await sleep(1500);
+  const grain = await blank();
+  check('a PDF opens on sepia paper with a grain by default', grain.spread > 1 && near(grain.mean, [240, 229, 206], 14), `${grain.mean} ± ${grain.spread}`);
+  await shot(page, '69-texture-grain');
+  await openPicker(VIEW);
+  const offered = await page.$$eval('[data-testid^="texture-"]', (els) => els.map((e) => [e.dataset.testid.slice(8), e.getAttribute('aria-pressed')]));
+  check('the View menu offers the textures, the grain chosen', offered.map((o) => o[0]).join() === 'grain,laid,linen,aged,plain' && offered[0][1] === 'true', JSON.stringify(offered));
+  await page.click(VIEW);
+
+  await choose(VIEW, 'plain');
+  const plain = await blank();
+  check('"Smooth" gives the flat colour', plain.spread < 0.3 && near(plain.mean, [245, 235, 212], 3), `${plain.mean} ± ${plain.spread}`);
+  await choose(VIEW, 'linen');
+  const linen = await blank();
+  check('linen is another texture', linen.spread > 1 && apart(linen, grain) > 1, `± ${linen.spread}, differs by ${apart(linen, grain).toFixed(2)}`);
+  await choose(VIEW, 'aged');
+  const aged = await blank();
+  const edge = await regionStats(page, 20, 620, 12, 90);
+  check('aged paper has stains and darker edges', aged.spread > 1.5 && edge.mean[0] < aged.mean[0] - 8, `middle ${aged.mean} ± ${aged.spread}, edge ${edge.mean}`);
+
+  // the grain belongs to the paper: it scrolls with the page
+  await choose(VIEW, 'grain');
+  const before = await blank();
+  await page.mouse.move(550, 420);
+  await page.mouse.wheel({ deltaY: 100 });
+  await sleep(1200);
+  const moved = await regionStats(page, 200, 520, 240, 90);
+  const stayed = await blank();
+  check('the texture moves with the page when scrolling', apart(before, moved) < apart(before, stayed) * 0.6, `followed ${apart(before, moved).toFixed(2)}, same place ${apart(before, stayed).toFixed(2)}`);
+
+  await choose(VIEW, 'laid');
+  await page.reload({ waitUntil: 'networkidle0' });
+  await readerReady(page);
+  check('the chosen texture is remembered', (await stored()).paperTexture === 'laid', JSON.stringify((await stored()).paperTexture));
+
+  await page.click(VIEW);
+  await clickButtonText(page, 'Dark');
+  await sleep(800);
+  check('dark paper offers no texture', (await page.$('[data-testid="texture-grain"]')) === null);
+  await page.click(VIEW);
+  await sleep(500);
+  const dark = await blank();
+  check('...and stays smooth', dark.spread < 0.5 && dark.mean[0] < 60, `${dark.mean} ± ${dark.spread}`);
+
+  // the same for a book
+  await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Back to library')?.click());
+  await page.waitForFunction(() => location.pathname === '/', { timeout: 10000 });
+  await chooseOnImport(page, state.epubPath, 'device only');
+  await epubReady(page);
+  await sleep(800);
+  const sheet = () =>
+    page.evaluate(() => {
+      const r = document.querySelector('.epub-flow > div > div').getBoundingClientRect();
+      return { left: r.left, width: r.width, bottom: r.bottom };
+    });
+  const onSheet = async () => {
+    const r = await sheet();
+    return regionStats(page, r.left + r.width / 2, r.bottom - 70, 200, 50);
+  };
+  const layers = () => page.$$eval('.epub-flow > div > div > .epub-paper', (els) => els.map((e) => getComputedStyle(e).backgroundImage.slice(0, 9)));
+  check('every sheet of a book has its own paper layer', (await layers()).length >= 2 && (await layers()).every((b) => b.startsWith('url("data')), JSON.stringify(await layers()));
+  const bookGrain = await onSheet();
+  check('a book is on textured sepia paper too', bookGrain.spread > 1 && near(bookGrain.mean, [240, 229, 206], 14), `${bookGrain.mean} ± ${bookGrain.spread}`);
+  await shot(page, '69-texture-epub');
+  const word = await whereInChapter(page, 'Ishmael');
+  await page.mouse.click(word.x + word.w / 2, word.y + word.h / 2, { count: 2 });
+  await sleep(700);
+  check('the paper layer does not get in the way of selecting words', (await page.$('[data-selection-bar]')) !== null);
+  await page.mouse.click(30, 400);
+  await choose('[data-testid="epub-view-btn"]', 'plain');
+  const bookPlain = await onSheet();
+  check('"Smooth" flattens a book\'s paper as well', bookPlain.spread < 0.3 && near(bookPlain.mean, [245, 235, 212], 3), `${bookPlain.mean} ± ${bookPlain.spread}`);
+  await choose('[data-testid="epub-view-btn"]', 'linen');
+  await page.click('[data-testid="epub-view-btn"]');
+  await clickButtonText(page, 'Book');
+  await sleep(1500);
+  await page.click('[data-testid="epub-view-btn"]');
+  await sleep(500);
+  const paged = await regionStats(page, 700, 500, 200, 90);
+  check('in book mode the paper lies over the whole page', (await page.$('[data-testid="epub-paper"]')) !== null && paged.spread > 1, `± ${paged.spread}`);
+
+  await page.goto(`${BASE}/settings`, { waitUntil: 'networkidle0' });
+  await page.waitForSelector('[data-testid="texture-grain"]', { timeout: 10000 });
+  check('Settings has the texture picker, showing the choice', (await page.$eval('[data-testid="texture-linen"]', (e) => e.getAttribute('aria-pressed'))) === 'true');
+  await page.click('[data-testid="texture-grain"]');
+  check('...and changes it', (await stored()).paperTexture === 'grain');
+  await shot(page, '69-texture-settings');
   check('no page errors', pageErrors.length === 0, pageErrors.join('\n'));
   await ctx.close();
 }

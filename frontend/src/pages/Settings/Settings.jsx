@@ -12,6 +12,8 @@ import { getPlatform, getCurrentVersion, fetchLatestRelease, getDownloadUrl, ins
 import Modal from '../../components/Modal';
 import StorePromo from '../../components/StorePromo';
 import { toast } from '../../components/Toasts';
+import { TextureChoice } from '../Reader/ui';
+import { resolveTexture } from '../../reader/paperTexture';
 
 function Section({ title, children }) {
   return (
@@ -151,6 +153,11 @@ export default function Settings() {
           <Row label={t('settings.paperDefault')} hint={t('settings.paperDefaultHint')}>
             <Segmented value={s.paperMode} onChange={(v) => s.update({ paperMode: v })} options={[['sepia', t('reader.paperSepia')], ['white', t('reader.paperWhite')], ['dark', t('reader.paperDark')], ['auto', t('reader.paperAuto')]]} />
           </Row>
+          <div className="px-5 py-3.5">
+            <p className="text-sm font-medium">{t('settings.paperTexture')}</p>
+            <p className="mb-2 mt-0.5 text-xs text-neutral-500">{t('settings.paperTextureHint')}</p>
+            <TextureChoice value={resolveTexture(s.paperTexture, 'sepia')} paper={s.paperMode === 'white' ? 'white' : 'sepia'} onChange={(v) => s.update({ paperTexture: v })} />
+          </div>
           <Row label={t('reader.pageTurn')} hint={t('settings.pageTurnHint')}>
             <Segmented value={s.pageTurn} onChange={(v) => s.update({ pageTurn: v })} options={[['swipe', t('reader.turnSwipe')], ['tap', t('reader.turnTap')], ['both', t('reader.turnBoth')]]} />
           </Row>

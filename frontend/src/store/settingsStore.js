@@ -13,6 +13,7 @@ const DEFAULTS = {
   theme: 'system', // 'light' | 'dark' | 'system'
   // Paper: how the page itself looks while reading.
   paperMode: 'sepia', // 'sepia' | 'white' | 'dark' | 'auto' (follow the theme: white in light mode, dark in dark mode)
+  paperTexture: 'grain', // what the paper is made of, over its colour: 'grain' | 'laid' | 'linen' | 'aged' | 'plain' (see reader/paperTexture.js)
   // Handwriting (same as Quarc Notes)
   fingerMode: 'scroll', // 'scroll' | 'draw' — how a finger works when a document opens (the dock's Finger button changes it for that reading only)
   shapeSnap: true, // hold the pen still at the end of a stroke to turn it into a clean shape

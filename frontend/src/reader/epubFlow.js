@@ -26,6 +26,8 @@ const SHEET = `width:min(100%,${SHEET_MAX}px);flex:0 0 auto;position:relative;ba
 const HIDDEN = 'position:absolute;top:0;left:50%;transform:translateX(-50%);visibility:hidden;'; // loading: in the stack, out of the flow
 // A view that is let go waits out of the way, but laid out: a frame that is display:none has no layout, and the chapter it still holds
 // (foliate does not load the same chapter again) would come back with a size of nothing.
+// The paper's texture and the shading of its edges, over a sheet (and the chapter in it): it moves with the paper and takes no clicks.
+const PAPER_LAYER = 'position:absolute;inset:0;z-index:1;pointer-events:none;background-image:var(--paper-tile,none);background-size:384px 384px;box-shadow:var(--paper-edge,none);';
 const PARKED = 'position:fixed;top:-100000px;left:0;width:900px;height:0;overflow:hidden;visibility:hidden;pointer-events:none;';
 
 const div = (css) => {
@@ -133,9 +135,11 @@ export class EpubFlow extends EventTarget {
   // ----- the look ---------------------------------------------------------------------------------------------------------
 
   /** The colour of the sheets (the paper) and of the desk they lie on. */
-  setLook({ sheet, desk }) {
+  setLook({ sheet, desk, tile = 'none', edge = 'none' }) {
     this.element.style.setProperty('--flow-sheet', sheet);
     this.element.style.setProperty('--flow-desk', desk);
+    this.element.style.setProperty('--paper-tile', tile);
+    this.element.style.setProperty('--paper-edge', edge);
   }
 
   setStyles(css) {
@@ -260,7 +264,9 @@ export class EpubFlow extends EventTarget {
     const view = document.createElement('foliate-view');
     view.style.cssText = 'display:block;width:100%;height:100vh;';
     const wrap = div(SHEET + PARKED);
-    wrap.append(view);
+    const paper = div(PAPER_LAYER);
+    paper.className = 'epub-paper';
+    wrap.append(view, paper);
     const slot = { view, wrap, index: null, height: 0, ready: false, token: 0, ro: null, loading: null };
     const forward = (name) => view.addEventListener(name, (e) => this.dispatchEvent(new CustomEvent(name, { detail: e.detail })));
     forward('load');

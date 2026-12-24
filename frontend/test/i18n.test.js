@@ -41,6 +41,7 @@ const DYNAMIC = {
   'comments.status.': ['Accepted', 'Rejected', 'Cancelled', 'Completed'],
   'library.sortBy.': ['recent', 'title', 'added'],
   'reader.error.': ['missing', 'not-ready', 'offline', 'password', 'invalid', 'invalid-local', 'signin', 'gone', 'server', 'network', 'engine', 'epub', 'unknown'],
+  'reader.textureName.': ['grain', 'laid', 'linen', 'aged', 'plain'],
   'reader.tool.': ['select', 'hand', 'rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'text', 'image', 'eraser', 'cutRect', 'cutFree'],
   'readingStyle.': ['scroll.title', 'scroll.body', 'book.title', 'book.body'],
   'settings.platform.': ['android', 'desktop', 'web'],
