@@ -108,6 +108,55 @@ export function createEraser(elements) {
   };
 }
 
+// Where an element's ink is on screen.
+function inkShape(el, { scrollX, scrollY, zoom }) {
+  const path = new Path2D();
+  const outline = getCuttableOutline(el);
+  if (!outline) {
+    path.rect((el.x + scrollX) * zoom, (el.y + scrollY) * zoom, el.width * zoom, el.height * zoom);
+    return { path, width: 0 };
+  }
+  outline.forEach((pt, i) => {
+    const x = (pt.x + scrollX) * zoom;
+    const y = (pt.y + scrollY) * zoom;
+    if (i) path.lineTo(x, y);
+    else path.moveTo(x, y);
+  });
+  if (outline.length === 1) path.lineTo((outline[0].x + scrollX) * zoom + 0.1, (outline[0].y + scrollY) * zoom);
+  const w = el.type === 'freedraw' ? el.strokeWidth * EXCALIDRAW_FREEDRAW_SIZE_FACTOR * 1.6 : el.strokeWidth + 2;
+  return { path, width: w * zoom + 3 };
+}
+
+// Rubs the touched elements out of Excalidraw's ink canvas (transparent over
+// the page), so they go as the eraser passes over them. Deleting them for real
+// redraws the whole drawing, so that waits for the pen to lift. `view` is the
+// app state (it can't change during the gesture); `shapes` caches per element.
+export function rubOut(canvas, touched, { scrollX, scrollY, zoom }, shapes) {
+  if (!canvas?.clientWidth) return;
+  const ctx = canvas.getContext('2d');
+  const scale = canvas.width / canvas.clientWidth;
+  const view = { scrollX, scrollY, zoom: zoom.value };
+  ctx.save();
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.globalAlpha = 1;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const el of touched.values()) {
+    const highlighter = el.opacity < 100;
+    let shape = shapes.get(el.id);
+    if (!shape) shapes.set(el.id, (shape = inkShape(el, view)));
+    else if (highlighter) continue; // once only: what is written over it stays readable
+    ctx.strokeStyle = ctx.fillStyle = highlighter ? 'rgba(0,0,0,0.6)' : '#000';
+    if (!shape.width) ctx.fill(shape.path);
+    else {
+      ctx.lineWidth = shape.width;
+      ctx.stroke(shape.path);
+    }
+  }
+  ctx.restore();
+}
+
 // What Excalidraw's eraser tool removes along with the touched elements:
 // the rest of their group, and text bound inside them.
 export function withCompanions(elements, ids) {

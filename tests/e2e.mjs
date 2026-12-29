@@ -2021,13 +2021,14 @@ async function scenarioSnip(browser, state) {
 }
 
 // A stylus: pointer events with pointerType 'pen' and a pressure per sample.
-async function penStroke(cdp, pts, { buttons = 1, button = 'left' } = {}) {
+async function penStroke(cdp, pts, { buttons = 1, button = 'left', beforeLift } = {}) {
   const ev = (type, p) => cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button, buttons: type === 'mouseReleased' ? 0 : buttons, clickCount: 1, force: p.f ?? 0.5, pointerType: 'pen' });
   await ev('mousePressed', pts[0]);
   for (const p of pts.slice(1)) {
     await ev('mouseMoved', p);
     await sleep(10);
   }
+  if (beforeLift) await beforeLift();
   await ev('mouseReleased', pts[pts.length - 1]);
 }
 
@@ -2065,7 +2066,13 @@ async function scenarioPen(browser, state) {
 
   // the eraser (stylus button / eraser end) removes strokes it passes over
   const redWithInk = await inkPixels(page, RED);
-  await penStroke(cdp, [{ x: box.x + 150, y: box.y + 421 }, ...Array.from({ length: 30 }, (_, i) => ({ x: box.x + 150 + i * 18, y: box.y + 421 }))], { buttons: 2, button: 'right' });
+  let redHeld;
+  const beforeLift = async () => {
+    await sleep(300);
+    redHeld = await inkPixels(page, RED);
+  };
+  await penStroke(cdp, [{ x: box.x + 150, y: box.y + 421 }, ...Array.from({ length: 30 }, (_, i) => ({ x: box.x + 150 + i * 18, y: box.y + 421 }))], { buttons: 2, button: 'right', beforeLift });
+  check('ink leaves the screen while the eraser is still down, not only when it lifts', redHeld < redWithInk - 150, `${redWithInk} -> ${redHeld}`);
   await sleep(1500);
   check('the stylus eraser button erases ink', (await inkPixels(page, RED)) < redWithInk - 150, `${redWithInk} -> ${await inkPixels(page, RED)}`);
   const after = JSON.parse((await dumpDb(page)).ann[0].ink_json).elements;
@@ -2405,7 +2412,24 @@ async function scenarioUndo(browser, state) {
   // the stylus' eraser button, swept along the highlighted line, across the stroke
   const cdp = await page.createCDPSession();
   const ey = line2.y + line2.h / 2;
-  await penStroke(cdp, [{ x: line2.x + 4, y: ey }, ...Array.from({ length: 24 }, (_, i) => ({ x: line2.x + 4 + ((line2.w - 8) * (i + 1)) / 24, y: ey }))], { buttons: 2, button: 'right' });
+  // painted pixels of the highlights layer on that line
+  const highlighted = () =>
+    page.evaluate((r) => {
+      const canvas = document.querySelectorAll('.quarc-canvas-page canvas')[1];
+      const box = canvas.getBoundingClientRect();
+      const d = canvas.getContext('2d').getImageData((r.x - box.x) * devicePixelRatio, (r.y - box.y) * devicePixelRatio, r.w * devicePixelRatio, r.h * devicePixelRatio).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+      return n;
+    }, line2);
+  const paintedBefore = await highlighted();
+  let paintedHeld;
+  const beforeLift = async () => {
+    await sleep(300);
+    paintedHeld = await highlighted();
+  };
+  await penStroke(cdp, [{ x: line2.x + 4, y: ey }, ...Array.from({ length: 24 }, (_, i) => ({ x: line2.x + 4 + ((line2.w - 8) * (i + 1)) / 24, y: ey }))], { buttons: 2, button: 'right', beforeLift });
+  check('a highlight too is gone while the eraser is still down', paintedBefore > 100 && paintedHeld < paintedBefore / 10, `${paintedBefore} -> ${paintedHeld}`);
   await settle();
   const erased = await madeSoFar(page);
   check('one swipe of the eraser took a stroke and a highlight', erased.ink === before.ink - 1 && erased.marks === before.marks - 1, `${made(before)} -> ${made(erased)}`);
@@ -2417,7 +2441,9 @@ async function scenarioUndo(browser, state) {
   check('and one redo takes both away again', reerased.ink === erased.ink && reerased.marks === erased.marks, made(reerased));
   await press('KeyZ');
 
-  // the eraser button on the dock (Excalidraw's own eraser) is undone too
+  // the eraser button on the dock is undone too
+  const inkShown = () => inkPixels(page, 'a > 200');
+  const shownBefore = await inkShown();
   await page.click('[data-testid="tool-eraser"]');
   await page.mouse.move(line2.x + line2.w * 0.5 + 3, line2.y - 30);
   await page.mouse.down();
@@ -2425,6 +2451,9 @@ async function scenarioUndo(browser, state) {
     await page.mouse.move(line2.x + line2.w * 0.5 + 3, line2.y - 30 + i * 8);
     await sleep(15);
   }
+  await sleep(300);
+  const shownHeld = await inkShown();
+  check('with the dock eraser too, ink goes while it is still down', shownHeld < shownBefore - 100, `${shownBefore} -> ${shownHeld}`);
   await page.mouse.up();
   await settle();
   const dockErased = await madeSoFar(page);

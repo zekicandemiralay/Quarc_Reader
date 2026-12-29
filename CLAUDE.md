@@ -177,7 +177,10 @@ tests/      browser tests: real backend + production build + headless Chrome (te
   for every pen movement — over a second per movement at 10,000 strokes. The dock button still selects Excalidraw's `eraser`
   *tool*, but `handlePointerDownCapture` takes its pointers (`startErase(e, { tool: true })`): a grid of the elements built once
   per gesture, ink only, whole groups, one undo step; the stylus button also removes highlights. With fingers scrolling, a
-  finger scrolls while the eraser is selected. Related: `excalidrawPerf.js` edits Excalidraw's build so it doesn't walk every
+  finger scrolls while the eraser is selected. **Touched strokes leave the screen while the pointer is still down**: `rubOut`
+  punches them out of Excalidraw's static canvas (`destination-out`; the real delete waits for the lift). Don't mark them by
+  drawing on the overlay canvas: it lies *under* Excalidraw's canvases, so a cover there is hidden by the very ink it covers
+  (that shipped in v1.2.18/19). Test what is visible mid-gesture, not only after release. Related: `excalidrawPerf.js` edits Excalidraw's build so it doesn't walk every
   element on each redraw to find the selected ones (guarded by `test/excalidrawPerf.test.js` — check it after an upgrade).
 - **Dock: eraser and colours** (`reader/Toolbar.jsx`, `ColorPanel.jsx`, `ColorPicker.jsx`, `lib/color.js`): the eraser is a dock
   button (pressing it again goes back to the pen/highlighter in `settings.tool`) and is not in the

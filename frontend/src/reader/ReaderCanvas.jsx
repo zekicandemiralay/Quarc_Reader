@@ -8,7 +8,7 @@ import { recognizeShape, adjustShape, shapeOutline } from '../lib/shapeRecogniti
 import useSettings from '../store/settingsStore';
 import { clipPolylineByPolygon, boundingBoxIntersectsPolygon, getCuttableOutline, cutOutline } from '../canvas/selectionCut';
 import { shapeToElements, inkWidth, EXCALIDRAW_FREEDRAW_SIZE_FACTOR } from '../canvas/elements';
-import { createEraser, withCompanions } from '../canvas/eraser';
+import { createEraser, rubOut, withCompanions } from '../canvas/eraser';
 import {
   makeLayout,
   pageRect,
@@ -335,7 +335,10 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     const book = modeRef.current === 'book';
     const onlyIndex = book ? Math.min(bookPageRef.current, L.n - 1) : undefined;
     drawPaper(paperRef.current, view, rect, L, raster, { sepia: p.paper === 'sepia', dark: p.dark, onlyIndex, texture: resolveTexture(p.paperTexture, p.paper) });
-    drawMarks(marksCanvasRef.current, view, rect, L, marksRef.current, {
+    // (A highlight the eraser is passing over is gone at once, like the ink.)
+    const rubbed = erasing.current?.marks;
+    const shownMarks = rubbed?.size ? { get: (key) => marksRef.current.get(key)?.filter((m) => !rubbed.has(m.id)) } : marksRef.current;
+    drawMarks(marksCanvasRef.current, view, rect, L, shownMarks, {
       dark: p.dark,
       hidden: false,
       selectedId: markPopRef.current?.mark.id,
@@ -1038,7 +1041,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       ctx.restore();
     }
 
-    drawPendingErasure(ctx);
+    rubOutTouched();
     const e = eraserCursor.current;
     if (e) {
       ctx.save();
@@ -1283,9 +1286,9 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
   // Both the pen's eraser button and the dock's eraser (ours, not
   // Excalidraw's, which is unusable on a much-written document: see
   // canvas/eraser.js). Like Excalidraw's own: strokes touched during the
-  // gesture are shown faded, and all deleted together when the pen lifts — one
-  // undo step. The pen's button also removes highlights it passes over; the
-  // dock's eraser, as before, only ink (and a whole group at once).
+  // gesture leave the screen at once, and are deleted together when the pen
+  // lifts — one undo step. The pen's button also removes highlights it passes
+  // over; the dock's eraser, as before, only ink (and a whole group at once).
 
   function eraseAt(p) {
     const api = apiRef.current;
@@ -1303,7 +1306,10 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       const r = pageRect(L, i);
       const key = L.pages[i].key;
       const m = hitMark(marksRef.current.get(key), scene.x - r.x, scene.y - r.y, radius);
-      if (m) er.marks.set(m.id, key);
+      if (m && !er.marks.has(m.id)) {
+        er.marks.set(m.id, key);
+        syncPaper(); // redrawn without it
+      }
     }
   }
 
@@ -1320,7 +1326,7 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
       last: p,
       pending: new Map(),
       marks: new Map(),
-      faded: new Map(), // element id -> its outline on screen
+      shapes: new Map(), // element id -> where its ink is on screen
       eraser: createEraser(api.getSceneElements()),
     };
     eraserCursor.current = p;
@@ -1342,15 +1348,26 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     scheduleOverlay();
   }
 
-  function cancelErase() {
+  function dropErase() {
     erasing.current = null;
     eraserCursor.current = null;
     scheduleOverlay();
   }
 
+  // The gesture turned out to be something else (a pinch): bring back what was
+  // rubbed out.
+  function cancelErase() {
+    const er = erasing.current;
+    dropErase();
+    if (er?.pending.size) {
+      apiRef.current?.updateScene({ elements: apiRef.current.getSceneElementsIncludingDeleted(), captureUpdate: CaptureUpdateAction.NEVER });
+    }
+    if (er?.marks.size) syncPaper();
+  }
+
   function endErase() {
     const er = erasing.current;
-    cancelErase();
+    dropErase();
     const api = apiRef.current;
     if (!api || !er) return;
     flushPending();
@@ -1377,48 +1394,12 @@ const ReaderCanvas = forwardRef(function ReaderCanvas(
     });
   }
 
-  // How a touched element is faded: its outline on screen (the view can't
-  // move during the gesture, so it is worked out once).
-  function fadedShape(el, st) {
-    const zoom = st.zoom.value;
-    const path = new Path2D();
-    const outline = getCuttableOutline(el);
-    if (!outline) {
-      path.rect((el.x + st.scrollX) * zoom, (el.y + st.scrollY) * zoom, el.width * zoom, el.height * zoom);
-      return { path, width: 0 };
-    }
-    outline.forEach((pt, i) => {
-      const x = (pt.x + st.scrollX) * zoom;
-      const y = (pt.y + st.scrollY) * zoom;
-      if (i) path.lineTo(x, y);
-      else path.moveTo(x, y);
-    });
-    if (outline.length === 1) path.lineTo((outline[0].x + st.scrollX) * zoom + 0.1, (outline[0].y + st.scrollY) * zoom);
-    const w = el.type === 'freedraw' ? el.strokeWidth * EXCALIDRAW_FREEDRAW_SIZE_FACTOR * 1.6 : el.strokeWidth + 2;
-    return { path, width: w * zoom + 3 };
-  }
-
-  // Fades the strokes an erase gesture has touched so far.
-  function drawPendingErasure(ctx) {
+  // Strokes the gesture has touched leave the screen at once (see rubOut).
+  function rubOutTouched() {
     const er = erasing.current;
     const api = apiRef.current;
     if (!er?.pending.size || !api) return;
-    const st = api.getAppState();
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255,255,255,0.82)';
-    ctx.fillStyle = 'rgba(255,255,255,0.82)';
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const el of er.pending.values()) {
-      let shape = er.faded.get(el.id);
-      if (!shape) er.faded.set(el.id, (shape = fadedShape(el, st)));
-      if (!shape.width) ctx.fill(shape.path);
-      else {
-        ctx.lineWidth = shape.width;
-        ctx.stroke(shape.path);
-      }
-    }
-    ctx.restore();
+    rubOut(containerRef.current?.querySelector('canvas.excalidraw__canvas.static'), er.pending, api.getAppState(), er.shapes);
   }
 
   // ---------- paging ----------
